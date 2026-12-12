@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { auditLog } from '../src/repositories/audit-log.js';
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -204,7 +205,7 @@ test('an import between selection and confirmation blocks stale approval and que
   assert.equal(first.status, 200);
   store.update(state => {
     state.leads[0].sourceBatchId = 'outro-lote'; state.leads[0].contactPermission = 'pending_review';
-    state.audit.unshift({ id: 'import-after-selection', action: 'leads.imported', at: '2026-11-04T12:03:00Z' });
+    auditLog.append(state, { id: 'import-after-selection', action: 'leads.imported', at: '2026-11-04T12:03:00Z' });
   });
   assert.equal((await request('/api/leads/permission', manager, 'POST', { ids: ['lead'], permission: 'approved', reason: 'Seleção anterior', review })).status, 409);
   const jobsBefore = structuredClone(store.state.jobs);

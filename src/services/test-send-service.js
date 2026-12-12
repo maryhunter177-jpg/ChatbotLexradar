@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { auditLog } from '../repositories/audit-log.js';
 import { normalizeBrazilianMobile, maskPhone } from '../domain/phone.js';
 import { renderTemplate } from '../domain/template.js';
 
@@ -118,8 +119,7 @@ export class TestSendService {
       if (providerMessageId) saved.providerMessageId = String(providerMessageId).slice(0, 200);
       const line = state.instances.find(item => item.id === preview.instanceId);
       if (rejected && line?.sentDay === now.toISOString().slice(0, 10)) line.sentToday = Math.max(0, line.sentToday - 1);
-      state.audit.unshift({ id: crypto.randomUUID(), at: this.clock().toISOString(), action: 'test-message.completed', testId: saved.id, instance: preview.instance, phone: maskPhone(preview.phone), status: saved.status, actorId: actor });
-      state.audit = state.audit.slice(0, 2000);
+      auditLog.append(state, { id: crypto.randomUUID(), at: this.clock().toISOString(), action: 'test-message.completed', testId: saved.id, instance: preview.instance, phone: maskPhone(preview.phone), status: saved.status, actorId: actor });
     });
     return publicResult(this.store.state.testMessages.find(item => item.id === record.id));
   }

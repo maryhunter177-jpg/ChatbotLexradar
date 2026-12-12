@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { auditLog } from '../src/repositories/audit-log.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -86,27 +87,27 @@ test('reimportação idêntica mantém a seleção mesmo com nova auditoria, hor
   const lead = { schemaVersion: 1, dataMode: 'live', sourceId: 'source', sourceBatchId: 'batch', sourceFile: 'Diário.pdf', name: 'Contato', phones: ['11999990001'], infractionCode: '50100' };
   const sameTimestamp = '2026-11-04T12:00:00.000Z';
   bot.importLeads([lead]);
-  store.update(state => { state.audit.find(event => event.action === 'leads.imported').at = sameTimestamp; });
-  const firstId = store.state.audit.find(event => event.action === 'leads.imported').id;
+  store.update(state => { auditLog.latestAction(state, 'leads.imported').at = sameTimestamp; });
+  const firstId = auditLog.latestAction(store.state, 'leads.imported').id;
   const first = review.page().importRevision;
   assert.equal(typeof first, 'string'); assert.equal(first.startsWith('review:'), true);
   bot.importLeads([lead]);
-  store.update(state => { state.audit.find(event => event.action === 'leads.imported').at = sameTimestamp; });
-  const secondId = store.state.audit.find(event => event.action === 'leads.imported').id;
+  store.update(state => { auditLog.latestAction(state, 'leads.imported').at = sameTimestamp; });
+  const secondId = auditLog.latestAction(store.state, 'leads.imported').id;
   assert.notEqual(secondId, firstId, 'auditoria atribui ID próprio a cada importação');
   const second = review.page().importRevision;
   assert.equal(second, first, 'importação sem mudança nos dados não invalida a seleção');
   bot.importLeads([{ ...lead, sourceUpdatedAt: '2026-11-04T12:05:00.000Z' }]);
   bot.setLeadPermission([store.state.leads[0].id], 'approved', 'Conferido');
   store.update(state => {
-    state.audit.unshift({ id: 'delivery-event', action: 'message.sent', at: sameTimestamp });
+    auditLog.append(state, { id: 'delivery-event', action: 'message.sent', at: sameTimestamp });
     state.leads[0].updatedAt = '2026-11-04T12:06:00.000Z';
   });
   assert.equal(review.page().importRevision, first, 'carimbos técnicos, aprovação e entrega não alteram os dados conferidos');
   const reloaded = new JsonStore(dir); reloaded.load();
   assert.equal(new ReviewService({ store: reloaded }).page().importRevision, first);
   bot.importLeads([{ ...lead, name: 'Nome corrigido' }]);
-  store.update(state => { state.audit.find(event => event.action === 'leads.imported').at = sameTimestamp; });
+  store.update(state => { auditLog.latestAction(state, 'leads.imported').at = sameTimestamp; });
   assert.notEqual(review.page().importRevision, first, 'mudança real permanece detectável mesmo no mesmo timestamp');
 });
 
@@ -181,7 +182,7 @@ test('marca legada sem ID de auditoria ou revision detecta mudança de arquivo/c
   const third = service.page({ sourceKey, infractionCode: '50100' }).importRevision;
   assert.notEqual(third, second);
   assert.deepEqual(service.selection({ sourceKey, infractionCode: '50100' }), { ids: ['c'], total: 1 });
-  state.revision = 99; state.audit.unshift({ action: 'message.delivered', at: '2026-11-04T12:00:00Z' });
+  state.revision = 99; auditLog.append(state, { action: 'message.delivered', at: '2026-11-04T12:00:00Z' });
   assert.equal(service.page().importRevision, third);
 });
 

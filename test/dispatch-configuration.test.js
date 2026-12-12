@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { auditLog } from '../src/repositories/audit-log.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -258,5 +259,5 @@ test('resuming an outdated model requires explicit frozen-text acknowledgement a
   assert.deepEqual(c.store.state.jobs.map(job => job.message), messages);
   assert.equal(c.store.state.campaigns[0].status, 'active');
   assert.equal(c.calls.length, 0);
-  assert.equal(c.store.state.audit[1].action, 'campaign.frozen-model-acknowledged');
+  assert.equal(auditLog.recent(c.store.state)[1].action, 'campaign.frozen-model-acknowledged');
 });

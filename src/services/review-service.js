@@ -1,6 +1,7 @@
 import { publicLead } from './bot-service.js';
 import { formatInfractionCode } from '../domain/infraction-description.js';
 import { createHash } from 'node:crypto';
+import { auditLog } from '../repositories/audit-log.js';
 
 const fail = message => { throw Object.assign(new Error(message), { status: 400 }); };
 const text = value => String(value ?? '');
@@ -52,7 +53,7 @@ export class ReviewService {
 
   index() {
     const state = this.store.state || {};
-    const latestImport = (Array.isArray(state.audit) ? state.audit : []).find(event => event?.action === 'leads.imported');
+    const latestImport = auditLog.latestAction(state, 'leads.imported');
     const importId = typeof latestImport?.id === 'string' ? latestImport.id : '';
     const importAt = typeof latestImport?.at === 'string' ? latestImport.at : '';
     // Audit IDs can invalidate this cache, but never the public content marker.
