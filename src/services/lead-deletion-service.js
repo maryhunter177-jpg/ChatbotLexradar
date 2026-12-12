@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { auditLog } from '../repositories/audit-log.js';
 
 const fail=(message,status=409)=>{throw Object.assign(new Error(message),{status});};
 const digest=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -57,7 +58,7 @@ export class LeadDeletionService {
       for(const lead of state.leads)if(selected.has(lead.id)&&lead.sourceKey){const id=deletedLeadSourceKey(lead.sourceKey);if(!tombstones.has(id)){state.leadDeletionTombstones.push({id,at});tombstones.add(id);}}
       state.leads=state.leads.filter(lead=>!selected.has(lead.id));
       for(const job of state.jobs)if(selected.has(job.leadId)&&job.status==='queued'){job.status='cancelled';job.error='Contato excluido do cadastro do bot.';job.cancelledAt=at;}
-      state.audit.unshift({id:crypto.randomUUID(),at,action:'leads.deleted',actorId:context.actorId,scope:plan.input.scope,contacts:prepared.summary.contacts,pendingCancelled:prepared.summary.pendingToCancel,historicalPreserved:prepared.summary.historicalPreserved});state.audit=state.audit.slice(0,2000);
+      auditLog.append(state, {id:crypto.randomUUID(),at,action:'leads.deleted',actorId:context.actorId,scope:plan.input.scope,contacts:prepared.summary.contacts,pendingCancelled:prepared.summary.pendingToCancel,historicalPreserved:prepared.summary.historicalPreserved});
     });
     this.plans.delete(input.planId);
     return {ok:true,deleted:prepared.summary.contacts,pendingCancelled:prepared.summary.pendingToCancel,historicalPreserved:prepared.summary.historicalPreserved,preventsAutomaticReimport:true};

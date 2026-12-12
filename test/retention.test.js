@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { auditLog } from '../src/repositories/audit-log.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -133,7 +134,7 @@ test('recibos e tombstones preservam metadados para estatísticas e evitam ressu
   assert.equal(tombstoneKeys('other', '5511999990001', { externalId: 'provider-dispatch' }).some(key => tombstones.has(key)), false);
   const metadata = JSON.stringify({ receipts: c.store.state.responseReceipts, tombstones: c.store.state.messageTombstones, audit: c.store.state.audit });
   assert.equal(metadata.includes('SEGREDO'), false);
-  assert.equal(c.store.state.audit[0].actorId, 'admin1');
+  assert.equal(auditLog.recent(c.store.state)[0].actorId, 'admin1');
 });
 
 test('falha de mídia depois do commit mantém fila pendente sem desfazer nem ocultar a exclusão', async t => {

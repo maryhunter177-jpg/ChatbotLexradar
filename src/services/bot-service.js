@@ -5,14 +5,14 @@ import { isOptOutMessage, normalizeInboundEvent } from '../domain/inbound.js';
 import { isWithinDeliverySchedule, normalizeDeliverySchedule } from '../domain/schedule.js';
 import { formatInfractionCode, expandInfractionDescription, infractionDescriptionReference, descriptionNeedsReview } from '../domain/infraction-description.js';
 import { deletedLeadSourceKey } from './lead-deletion-service.js';
+import { auditLog } from '../repositories/audit-log.js';
 
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
 const clean = (value, max = 300) => String(value || '').trim().slice(0, max);
 
 function audit(state, action, details = {}) {
-  state.audit.unshift({ id: id(), at: nowIso(), action, ...details });
-  state.audit = state.audit.slice(0, 2000);
+  auditLog.append(state, { id: id(), at: nowIso(), action, ...details });
 }
 
 export function publicLead(lead) {
@@ -111,7 +111,7 @@ export class BotService {
   status() {
     const state = this.store.state;
     const counts = (items, field) => Object.fromEntries([...new Set(items.map((item) => item[field]))].map((key) => [key, items.filter((item) => item[field] === key).length]));
-    const lastImport = state.audit.find((item) => item.action === 'leads.imported');
+    const lastImport = auditLog.latestAction(state, 'leads.imported');
     return {
       dispatchEnabled: this.dispatchEnabled,
       evolutionConfigured: this.evolution.configured(),
@@ -127,7 +127,7 @@ export class BotService {
       campaigns: state.campaigns,
       jobs: counts(state.jobs, 'status'),
       suppressedPhones: state.suppressedPhones.length,
-      recentAudit: state.audit.slice(0, 25)
+      recentAudit: auditLog.recent(state, 25)
     };
   }
 

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { auditLog } from '../repositories/audit-log.js';
 
 export const RETENTION_CONFIRMATION = 'APAGAR HISTÓRICO DO PAINEL';
 const ZONE = 'America/Sao_Paulo';
@@ -149,9 +150,7 @@ export class RetentionService {
           affectedConversations++;
         }
       }
-      state.audit ||= [];
-      state.audit.unshift({ id: crypto.randomUUID(), at, action: 'history.panel-purged', actorId, scope: 'panel_only', from: new Date(plan.from).toISOString(), toExclusive: new Date(plan.to).toISOString(), instance: plan.instance, ...deleted, affectedConversations, skippedInFlight, skippedUnconfirmed });
-      state.audit = state.audit.slice(0, 2000);
+      auditLog.append(state, { id: crypto.randomUUID(), at, action: 'history.panel-purged', actorId, scope: 'panel_only', from: new Date(plan.from).toISOString(), toExclusive: new Date(plan.to).toISOString(), instance: plan.instance, ...deleted, affectedConversations, skippedInFlight, skippedUnconfirmed });
     });
     const cleanupResult = await this.cleanup(cleanup);
     return { scope: 'panel_only', deleted, affectedConversations, skippedInFlight, skippedUnconfirmed, cleanup: cleanupResult, preservesRemittancesAndStatistics: true, deletesWhatsAppMessages: false };

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { auditLog } from '../repositories/audit-log.js';
 
 const FIELDS = ['type', 'classification', 'infractionCode', 'processType', 'sourceFile'];
 const OPERATORS = ['equals', 'contains', 'startsWith'];
@@ -46,9 +47,7 @@ export class TemperatureService {
     const result = { enabled: input.enabled, version: current.version + 1, rules, updatedAt: this.clock().toISOString(), updatedBy: String(actorId).slice(0, 120) };
     this.store.update(state => {
       state.temperatureSettings = result;
-      state.audit ||= [];
-      state.audit.unshift({ id: crypto.randomUUID(), at: result.updatedAt, action: 'temperature.rules-configured', actorId: result.updatedBy, version: result.version, rules: rules.length, enabled: result.enabled });
-      state.audit = state.audit.slice(0, 2000);
+      auditLog.append(state, { id: crypto.randomUUID(), at: result.updatedAt, action: 'temperature.rules-configured', actorId: result.updatedBy, version: result.version, rules: rules.length, enabled: result.enabled });
     });
     return this.settings();
   }
