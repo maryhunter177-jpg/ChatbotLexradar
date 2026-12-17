@@ -5,6 +5,7 @@ import { isOptOutMessage, normalizeInboundEvent } from '../domain/inbound.js';
 import { isWithinDeliverySchedule, normalizeDeliverySchedule } from '../domain/schedule.js';
 import { formatInfractionCode, expandInfractionDescription, infractionDescriptionReference, descriptionNeedsReview } from '../domain/infraction-description.js';
 import { deletedLeadSourceKey } from './lead-deletion-service.js';
+import { InstanceQrService } from './instance-qr-service.js';
 
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
@@ -88,6 +89,7 @@ export class BotService {
     this.instanceDeletes = new Map();
     this.instanceRefresh = null;
     this.instanceRefreshAt = 0;
+    this.instanceQr = new InstanceQrService({ store, evolution, clock, assertAvailable: name => this.assertQrAvailable(name) });
     this.pendingReviewSecret = crypto.randomBytes(32);
     this.store.state.settings ||= { companyName: '' };
     let recovered = false;
@@ -281,18 +283,21 @@ export class BotService {
     finally { this.instanceCreates.delete(safeName); }
   }
 
-  async qr(name) {
+  assertQrAvailable(name) {
     const line = this.store.state.instances.find(instance => instance.name === name && !instance.deletedAt);
     if (!line) throw new Error('Instancia nao encontrada.');
     if (this.instanceDeletes.has(name)) throw Object.assign(new Error('Aguarde a exclusão desta linha.'), { status: 409 });
     if (this.instanceDisconnects.has(name)) throw Object.assign(new Error('Aguarde a desconexao da linha antes de gerar outro QR Code.'), { status: 409 });
-    if (['open', 'connected'].includes(line.state)) throw Object.assign(new Error('A linha ja esta conectada. Desconecte antes de trocar o numero.'), { status: 409 });
-    return this.evolution.connect(name);
+    return line;
   }
+
+  qr(name) { return this.instanceQr.read(name, { start: true }); }
+  qrStatus(name) { return this.instanceQr.read(name); }
 
   async disconnectInstance(instanceId) {
     const instance = this.store.state.instances.find(item => item.id === instanceId && !item.deletedAt);
     if (!instance) throw new Error('Instancia nao encontrada.');
+    this.instanceQr.invalidate(instance.name);
     if (this.instanceDisconnects.has(instance.name)) return this.instanceDisconnects.get(instance.name);
     const attendanceSending = this.store.state.attendance?.conversations?.some(conversation => conversation.instance === instance.name && conversation.messages?.some(message => message.status === 'sending'));
     if (attendanceSending || this.store.state.jobs.some(job => job.instanceId === instanceId && job.status === 'sending') || this.store.state.testMessages?.some(record => record.instanceId === instanceId && record.status === 'sending')) {

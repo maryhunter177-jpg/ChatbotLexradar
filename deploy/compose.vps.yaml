@@ -33,7 +33,7 @@ services:
     networks: [internal]
 
   evolution:
-    image: evoapicloud/evolution-api:v2.3.7
+    image: ${EVOLUTION_IMAGE:-evoapicloud/evolution-api:v2.3.7}
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }

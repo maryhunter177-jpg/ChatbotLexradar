@@ -238,6 +238,8 @@ export function createHandler({ service, config, activation, attendance, team, m
       if (req.method === 'POST' && url.pathname === '/api/instances/refresh') return sendJson(res, 200, await service.refreshInstances());
       let match = url.pathname.match(/^\/api\/instances\/([^/]+)\/qr$/);
       if (req.method === 'GET' && match) return sendJson(res, 200, await service.qr(decodeURIComponent(match[1])));
+      match = url.pathname.match(/^\/api\/instances\/([^/]+)\/qr\/status$/);
+      if (req.method === 'GET' && match) return sendJson(res, 200, await service.qrStatus(decodeURIComponent(match[1])));
       match = url.pathname.match(/^\/api\/instances\/([^/]+)\/configure$/);
       if (req.method === 'POST' && match) { const { json } = await readBody(req); return sendJson(res, 200, service.updateInstance(match[1], json)); }
       match = url.pathname.match(/^\/api\/instances\/([^/]+)\/disconnect$/);

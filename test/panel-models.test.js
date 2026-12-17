@@ -26,7 +26,7 @@ function panel(handler = async () => ({})) {
   const requests=[];
   const context=vm.createContext({
     crypto,
-    document:{querySelector(selector){return elements.get(selector.slice(1));},createElement(){return new Element();}},
+    document:{querySelector(selector){return elements.get(selector.slice(1));},createElement(){return new Element();},addEventListener(){},visibilityState:'visible'},
     window:{addEventListener(){}},
     Option:class {constructor(text,value,_default=false,selected=false){Object.assign(this,{text,value,selected});}},
     Event:class{constructor(type){this.type=type;}},

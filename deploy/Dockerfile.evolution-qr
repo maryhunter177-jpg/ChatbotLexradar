@@ -1,0 +1,6 @@
+ARG EVOLUTION_BASE_IMAGE
+FROM ${EVOLUTION_BASE_IMAGE}
+COPY patch-baileys-qr.mjs /opt/lexradar-patches/patch-baileys-qr.mjs
+RUN node /opt/lexradar-patches/patch-baileys-qr.mjs \
+    && node --check /evolution/node_modules/baileys/lib/Socket/socket.js \
+    && node --check /evolution/node_modules/baileys/lib/Socket/messages-recv.js

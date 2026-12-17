@@ -28,7 +28,7 @@ async function panel(handler = async () => ({})) {
   }
   for (const [, id] of html.matchAll(/\bid="([^"]+)"/g)) elements.set(id, new Element());
   const context = vm.createContext({ crypto, URL, URLSearchParams, confirm: () => true,
-    document: { querySelector: selector => elements.get(selector.slice(1)), createElement: () => new Element() },
+    document: { querySelector: selector => elements.get(selector.slice(1)), createElement: () => new Element(), addEventListener() {}, visibilityState: 'visible' },
     window: { addEventListener() {} },
     Option: class { constructor(text, value, _default = false, selected = false) { Object.assign(this, { text, value, selected }); } },
     fetch: async (path, options = {}) => {

@@ -15,7 +15,7 @@ async function fixture(t, { lines = 1, leads = 3, dispatchEnabled = true } = {})
   const evolution = {
     configured: () => true, createInstance: async () => ({}),
     connectionState: async () => ({ instance: { state: 'open' } }),
-    connect: async () => ({ base64: 'test-qr' }),
+    connect: async () => ({ base64: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP1cAAAAASUVORK5CYII=' }),
     sendText: async (...args) => { calls.push(args); return { key: { id: `confirmed-${calls.length}` } }; }
   };
   const service = new BotService({ store, evolution, dispatchEnabled, clock: () => new Date(time) });
@@ -218,7 +218,9 @@ test('explicit logout pauses the same line, verifies close and preserves queued 
   assert.equal(result.instance.phoneNumber, '');
   assert.deepEqual(c.store.state.jobs.map(job => job.id), jobs);
   assert.equal(c.store.state.jobs[0].senderPhone, '5511999998888');
-  assert.deepEqual(await c.service.qr('line0'), { base64: 'test-qr' });
+  const qr = await c.service.qr('line0');
+  assert.equal(qr.status, 'qr');
+  assert.match(qr.base64, /^data:image\/png;base64,/);
   c.advance();
   assert.equal(await c.service.tick(), false);
   assert.equal(c.calls.length, 1);

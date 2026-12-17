@@ -84,7 +84,7 @@
       <button id="createInstance">Adicionar linha</button>
       <button id="checkConnections" class="secondary" type="button">Verificar conexões</button>
     </div>
-    <div id="qrWrap"><p><strong id="qrCaption">Escaneie o QR Code da linha:</strong></p><img id="qr" alt="QR Code da linha"></div>
+    <div id="qrWrap"><p><strong id="qrCaption">Escaneie o QR Code da linha:</strong></p><p id="qrNotice" class="muted" role="status" aria-live="polite"></p><img id="qr" alt="QR Code da linha"><p><button id="qrClose" class="secondary" type="button">Fechar QR Code</button></p></div>
     <div class="table-wrap"><div id="instances" class="empty">Informe o token e atualize o painel.</div></div>
   </section>
 
@@ -313,6 +313,40 @@
     return data;
   }
   const canManage = () => !teamView || teamPrincipal?.role==='admin';
+  let activeQr = null, qrGeneration = 0, qrTimer = null;
+  function clearQrImage(){const image=$('#qr');image.removeAttribute('src');image.style.display='none';}
+  function stopQr(hide=true){qrGeneration++;activeQr=null;if(qrTimer!==null)clearTimeout(qrTimer);qrTimer=null;clearQrImage();if(hide)$('#qrWrap').style.display='none';}
+  async function displayQrResult(data,generation){
+    if(generation!==qrGeneration||!activeQr)return false;
+    const status=data.status||(data.base64||data.qrcode?.base64?'qr':'waiting');
+    if(status==='connected'){
+      stopQr(false);$('#qrNotice').textContent='Linha conectada com sucesso.';notice('Linha conectada com sucesso.','success');
+      const latest=await api('/api/status');if(generation+1===qrGeneration&&!activeQr){state=latest;renderSummary();renderInstances();}return false;
+    }
+    if(['expired','closed'].includes(status)){stopQr(false);$('#qrNotice').textContent=data.message||'A tentativa terminou. Clique em Reconectar (QR Code) para tentar novamente.';return false;}
+    const source=data.base64||data.qrcode?.base64||'';
+    if(source&&/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(source)){$('#qr').src=source;$('#qr').style.display='block';}
+    else clearQrImage();
+    $('#qrNotice').textContent=data.message||(source?'O código é temporário e será atualizado automaticamente. Escaneie pelo WhatsApp do celular em Aparelhos conectados.':'Aguardando um novo QR Code…');
+    return true;
+  }
+  function scheduleQrPoll(generation,delay=3000){if(generation!==qrGeneration||!activeQr)return;if(qrTimer!==null)clearTimeout(qrTimer);qrTimer=setTimeout(()=>pollQr(generation),delay);}
+  async function pollQr(generation){
+    if(generation!==qrGeneration||!activeQr||activeQr.polling)return;
+    if(Date.now()>=activeQr.expiresAt){stopQr(false);$('#qrNotice').textContent='A tentativa de conexão expirou. Clique em Reconectar (QR Code) para tentar novamente.';return;}
+    if(document.visibilityState==='hidden'){clearQrImage();scheduleQrPoll(generation);return;}
+    activeQr.polling=true;
+    try{const result=await api(`/api/instances/${encodeURIComponent(activeQr.name)}/qr/status`);if(generation!==qrGeneration||!activeQr)return;activeQr.errors=0;if(await displayQrResult(result,generation))scheduleQrPoll(generation);}
+    catch(error){if(generation!==qrGeneration||!activeQr)return;clearQrImage();activeQr.errors++;$('#qrNotice').textContent='Não foi possível atualizar o QR Code. Aguardando uma nova consulta…';if(error.status===401||activeQr.errors>=3){stopQr(false);$('#qrNotice').textContent=error.message||'Não foi possível atualizar o QR Code. Tente reconectar novamente.';}else scheduleQrPoll(generation);}
+    finally{if(generation===qrGeneration&&activeQr)activeQr.polling=false;}
+  }
+  async function beginQr(name){
+    stopQr();const generation=qrGeneration;activeQr={name,expiresAt:Date.now()+180000,errors:0,polling:false};$('#qrCaption').textContent=`Conectar a linha ${name}`;$('#qrNotice').textContent='Gerando QR Code…';$('#qrWrap').style.display='block';
+    try{const result=await api(`/api/instances/${encodeURIComponent(name)}/qr`);if(await displayQrResult(result,generation))scheduleQrPoll(generation);}
+    catch(error){if(generation!==qrGeneration)return;stopQr(false);$('#qrNotice').textContent=error.message;throw error;}
+  }
+  $('#qrClose').onclick=()=>stopQr();
+  document.addEventListener('visibilitychange',()=>{if(!activeQr)return;if(document.visibilityState==='hidden')clearQrImage();else scheduleQrPoll(qrGeneration,0);});
   const areaCopy = {dashboard:['Visão geral','Indicadores para acompanhar os envios e as respostas da operação.'],remittances:['Remessas','Consulte envios, confira resultados e acompanhe o progresso de cada remessa.'],attendance:['Atendimento','Uma caixa de conversas para responder pelo mesmo número que recebeu a mensagem.'],leads:['Leads','Acompanhe os contatos abordados, sua origem e as respostas recebidas.'],settings:['Configurações','Gerencie números de WhatsApp, conexões, equipe e integração.']};
   function teamAccessHref(){
     const candidate=connectorMode?(connector?.upstreamHttpsURL||connector?.upstreamHttpsUrl):window.location?.protocol==='https:'?window.location.origin:'';
@@ -343,6 +377,7 @@
   function showArea(area,refresh=true){
     if(!areaCopy[area]||(area==='settings'&&!canManage()))return;
     if(recorder?.state==='recording'&&area!=='attendance'){notice('Pare a gravação antes de sair do atendimento.','error');return;}
+    if(area!=='settings'&&activeQr)stopQr();
     activeArea=area;$('#pageTitle').textContent=areaCopy[area][0];$('#pageDescription').textContent=areaCopy[area][1];applyAreaVisibility();
     if(refresh)loadExpansionArea().catch(e=>notice(e.message,'error'));
   }
@@ -542,6 +577,7 @@
 
   function renderInstances() {
     const instances=state?.instances||[];
+    if(activeQr&&!instances.some(line=>line.name===activeQr.name))stopQr();
     $('#instances').className=instances.length?'':'empty';
     $('#instances').innerHTML=instances.length?`<table><thead><tr><th>Linha</th><th>Conexão</th><th>Função</th><th>Limite/dia</th><th>Enviadas</th><th>Ações</th></tr></thead><tbody>${instances.map(i=>{
       const connected=['open','connected'].includes(i.state), role=i.operationalMode||'standby';
@@ -733,7 +769,7 @@
   $('#connectorRefresh').onclick=()=>$('#refresh').click();
   $('#token').addEventListener('input',()=>$('#authHelp').classList.toggle('hidden',Boolean(token())));
   $('#token').addEventListener('keydown',(event)=>{if(event.key==='Enter')$('#load').click()});
-  $('#createInstance').onclick=async()=>{try{const name=$('#instanceName').value.trim();if(!name)throw new Error('Informe o nome da linha.');const created=await api('/api/instances',{method:'POST',body:JSON.stringify({name})});$('#instanceName').value='';const data=created?.evolution?.qrcode?.base64;if(data){$('#qr').src=data;$('#qrWrap').style.display='block'}await load('Linha criada. Escaneie o QR Code.')}catch(e){notice(e.message,'error')}};
+  $('#createInstance').onclick=async()=>{const button=$('#createInstance');if(button.disabled)return;button.disabled=true;try{const name=$('#instanceName').value.trim();if(!name)throw new Error('Informe o nome da linha.');await api('/api/instances',{method:'POST',body:JSON.stringify({name})});$('#instanceName').value='';await load('Linha criada. Preparando a conexão.');await beginQr(name);}catch(e){notice(e.message,'error')}finally{button.disabled=false}};
   $('#instances').onclick=async(event)=>{const button=event.target.closest('button[data-action]');if(!button||button.disabled)return;try{const {action,id,name}=button.dataset;
     if(action==='delete'){if(!confirm(`Excluir a linha ${name}? O número será desconectado e a linha sairá das opções de envio. O histórico será preservado.`))return;button.disabled=true;await api(`/api/instances/${encodeURIComponent(id)}`,{method:'DELETE'});$('#qrWrap').style.display='none';await load('Linha excluída. O histórico foi preservado.');return;}
     if(action==='label'){const label=document.querySelector(`[data-line-label="${CSS.escape(id)}"]`).value.trim();if(!label)throw new Error('Informe um nome para identificar a linha.');await api(`/api/instances/${encodeURIComponent(id)}/configure`,{method:'POST',body:JSON.stringify({label})});}
@@ -742,8 +778,8 @@
     if(action==='pause')await api(`/api/instances/${encodeURIComponent(id)}/configure`,{method:'POST',body:JSON.stringify({operationalMode:'paused'})});
     if(action==='resume')await api(`/api/instances/${encodeURIComponent(id)}/configure`,{method:'POST',body:JSON.stringify({operationalMode:'standby',enabled:true})});
     if(action==='limit'){const value=Number(document.querySelector(`[data-limit="${CSS.escape(id)}"]`).value);await api(`/api/instances/${encodeURIComponent(id)}/configure`,{method:'POST',body:JSON.stringify({dailyLimit:value})})}
-    if(action==='qr'){const data=await api(`/api/instances/${encodeURIComponent(name)}/qr`);const source=data.base64||data.qrcode?.base64;if(!source)throw new Error('A Evolution não retornou o QR Code.');$('#qr').src=source;$('#qrWrap').style.display='block'}
-    if(action==='disconnect'){if(!confirm('Desconectar o número desta linha? Ela ficará pausada. Para trocar o número, escaneie o novo QR Code, confira a conexão e ative a linha novamente antes de retomar os envios.'))return;$('#qrWrap').style.display='none';await api(`/api/instances/${encodeURIComponent(id)}/disconnect`,{method:'POST'});await load('Número desconectado. A linha permanece pausada até você conferir a nova conexão e ativá-la.');const data=await api(`/api/instances/${encodeURIComponent(name)}/qr`);const source=data.base64||data.qrcode?.base64;if(source){$('#qr').src=source;$('#qrCaption').textContent='Escaneie o novo número. A linha continuará pausada:';$('#qrWrap').style.display='block';}return;}
+    if(action==='qr'){button.disabled=true;await beginQr(name);return;}
+    if(action==='disconnect'){if(!confirm('Desconectar o número desta linha? Ela ficará pausada. Para trocar o número, escaneie o novo QR Code, confira a conexão e ative a linha novamente antes de retomar os envios.'))return;button.disabled=true;stopQr();await api(`/api/instances/${encodeURIComponent(id)}/disconnect`,{method:'POST'});await load('Número desconectado. A linha permanece pausada até você conferir a nova conexão e ativá-la.');await beginQr(name);return;}
     await load('Configuração salva.');
   }catch(e){notice(e.message,'error')}finally{button.disabled=false;}};
   $('#leads').onchange=(event)=>{const checkbox=event.target.closest('input[data-lead-id]');if(!checkbox||reviewLoading)return;checkbox.checked?selectedLeadIds.add(checkbox.dataset.leadId):selectedLeadIds.delete(checkbox.dataset.leadId);resetPreview();renderLeadDetail();};
@@ -998,6 +1034,7 @@
   $('#newConversation').onclick=async()=>{try{const instance=$('#newConversationLine').value,phone=$('#newConversationPhone').value.trim();if(!instance||!phone)throw new Error('Escolha a linha e informe o telefone com país e DDD.');const item=await api('/api/attendance/conversations?limit=50',{method:'POST',body:JSON.stringify({instance,phone,name:$('#newConversationName').value.trim()})});await loadAttendance();await openConversation(item.id);attendanceNotice('Conversa aberta sem enviar mensagem.');}catch(e){attendanceNotice(e.message,true);}};
   function teamMode(active){teamView=active;$('#attendanceAdminSettings').classList.toggle('hidden',active&&teamPrincipal?.role!=='admin');applyAreaVisibility();}
   function clearTeamAuthentication(message='Você saiu da central.'){
+    stopQr();
     teamAuthenticationGeneration++;teamToken='';teamCookieSession=false;teamPrincipal=null;teamAccessOpen=true;
     state=null;leads=[];models=[];selectedLeadIds.clear();reviewGeneration++;
     clearAttendanceSession();clearExpansionSession();$('#attendanceAttachment').value='';$('#teamPassword').value='';
