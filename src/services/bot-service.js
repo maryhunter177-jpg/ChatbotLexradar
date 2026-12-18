@@ -459,9 +459,9 @@ export class BotService {
     const template = model ? model.template : messageProfile === 'infraction_first_contact'
       ? buildProfileTemplate(messageProfile, senderName, continuationTemplate)
       : validateTemplate(input?.template);
-    const minDelayMs = Math.max(1000, Number(input?.minDelayMs) || 30000);
-    const maxDelayMs = Math.max(minDelayMs, Number(input?.maxDelayMs) || 90000);
-    if (maxDelayMs > 86400000) throw new Error('Delay maximo excede 24 horas.');
+    const minDelayMs = Number(input?.minDelayMs ?? 30000);
+    const maxDelayMs = Number(input?.maxDelayMs ?? Math.max(minDelayMs, 90000));
+    if (!Number.isInteger(minDelayMs) || !Number.isInteger(maxDelayMs) || minDelayMs < 1000 || maxDelayMs < minDelayMs || maxDelayMs > 86400000) throw new Error('Intervalos inválidos: informe valores entre 1 e 86400 segundos, com máximo maior ou igual ao mínimo.');
     const instanceIds = [...new Set(Array.isArray(input?.instanceIds) ? input.instanceIds : [])];
     if (!instanceIds.length) throw new Error('Selecione ao menos uma instancia.');
     if (instanceIds.some((value) => !this.store.state.instances.some((instance) => instance.id === value && !instance.deletedAt))) throw new Error('Instancia desconhecida.');

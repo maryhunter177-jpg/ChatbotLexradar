@@ -149,6 +149,35 @@ async function pendingFixture(t) {
   return { ...c, campaign, input };
 }
 
+test('pending timing review saves a fixed 120-second interval without schedule restrictions or changing processed history', async t => {
+  const c = await pendingFixture(t);
+  const history = structuredClone(c.store.state.jobs.filter(job => job.status !== 'queued'));
+  const ids = c.store.state.jobs.map(job => job.id);
+  const input = { ...c.input, minDelayMs: 120000, maxDelayMs: 120000, deliverySchedule: { enabled: false } };
+  const preview = c.service.previewPendingCampaign(c.campaign.id, input);
+  assert.equal(preview.next.minDelayMs, 120000);
+  assert.equal(preview.next.maxDelayMs, 120000);
+  assert.equal(preview.next.deliverySchedule.enabled, false);
+  const result = c.service.updatePendingCampaign(c.campaign.id, { ...input, reviewToken: preview.reviewToken, confirmed: true });
+  assert.equal(result.campaign.status, 'paused');
+  assert.equal(result.campaign.minDelayMs, 120000);
+  assert.equal(result.campaign.maxDelayMs, 120000);
+  assert.equal(result.campaign.deliverySchedule.enabled, false);
+  assert.deepEqual(c.store.state.jobs.map(job => job.id), ids);
+  assert.deepEqual(c.store.state.jobs.filter(job => job.status !== 'queued'), history);
+  assert.equal(await c.service.tick(), false);
+  assert.equal(c.calls.length, 0);
+});
+
+test('inverted or invalid campaign intervals are rejected instead of silently clamped', async t => {
+  const c = await pendingFixture(t);
+  const before = structuredClone(c.store.state);
+  for (const [minDelayMs, maxDelayMs] of [[240000,120000],[0,120000],[1000,86400001],[1000.5,120000]]) {
+    assert.throws(() => c.service.previewPendingCampaign(c.campaign.id, { ...c.input, minDelayMs, maxDelayMs }), /Intervalos/);
+    assert.deepEqual(c.store.state, before);
+  }
+});
+
 test('explicit paused-queue review changes exactly 22 never-attempted messages and preserves five sent and three failed records', async t => {
   const c = await pendingFixture(t);
   const before = structuredClone(c.store.state);

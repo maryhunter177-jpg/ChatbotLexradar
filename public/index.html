@@ -161,7 +161,7 @@
     </div>
 
     <p id="campaignRouteSummary" class="page-status" role="status"></p>
-    <p class="muted compact">Salve o modelo e confira a prévia. Alterar este formulário não muda uma remessa já criada. Use Atualizar rascunho para aplicar esta configuração a um rascunho. Revisar pendentes usa as linhas e os intervalos já salvos na própria campanha. O intervalo vale entre os envios desta remessa, após a resposta do provedor.</p>
+    <p class="muted compact">Salve o modelo e confira a prévia. Para mudar uma campanha pausada, use Revisar pendentes na própria campanha; ali você poderá alterar seus intervalos e horários. O intervalo vale entre as tentativas desta remessa, após a resposta do provedor.</p>
     <div class="toolbar spacer">
       <button id="previewMessage" class="secondary">Gerar prévia do lead selecionado</button>
       <button id="createCampaign">Criar campanha em rascunho</button>
@@ -171,8 +171,17 @@
   </section>
 
   <section class="card area-hidden hidden" data-area="remittances" data-admin-only="true" id="campaignPendingReview">
-    <h2>Conferir revisão das mensagens pendentes</h2>
+    <h2>Revisar pendentes, intervalos e horários</h2>
     <p class="muted">Esta revisão altera somente mensagens que ainda não tiveram tentativa de envio. Mensagens já enviadas ou que falharam permanecem no histórico. A remessa continuará pausada.</p>
+    <p id="pendingCampaignContext" class="page-status"></p>
+    <div class="grid spacer">
+      <label>Intervalo mínimo (segundos)<input id="pendingCampaignMinimum" type="number" min="1" max="86400" step="1"></label>
+      <label>Intervalo máximo (segundos)<input id="pendingCampaignMaximum" type="number" min="1" max="86400" step="1"></label>
+    </div>
+    <p class="muted">Para um intervalo fixo de 120 segundos, informe 120 nos dois campos. O máximo deve ser maior ou igual ao mínimo.</p>
+    <label><input id="pendingCampaignKeepSchedule" type="checkbox"> Respeitar os dias e horários salvos nesta campanha</label>
+    <p id="pendingCampaignSchedule" class="muted"></p>
+    <div class="toolbar spacer"><button id="previewPendingCampaign" type="button" class="secondary">Conferir alterações dos pendentes</button></div>
     <div id="pendingCampaignSummary" role="status"></div>
     <h3>Prévia do primeiro contato pendente</h3><div id="pendingCampaignMessage" class="preview"></div>
     <div class="toolbar spacer"><button id="confirmPendingCampaign" type="button">Salvar revisão sem enviar</button><button id="cancelPendingCampaign" class="secondary" type="button">Cancelar revisão</button></div>
@@ -181,7 +190,7 @@
 
   <section class="card area-hidden hidden" data-area="remittances" data-admin-only="true" id="campaignResend">
     <h2>Reenviar com mensagem corrigida</h2>
-    <p class="muted">Escolha quem receberá novamente. Os contatos ainda na fila original ficam de fora. Confira a mensagem de cada destinatário antes de criar o reenvio.</p>
+    <p class="muted">Este formulário cria um reenvio separado para mensagens já processadas. Para alterar intervalos e horários dos contatos que ainda estão na fila, use Revisar pendentes na campanha abaixo.</p>
     <div id="resendContext" role="status"></div>
     <div class="grid spacer">
       <label>Modelo salvo atual<select id="resendModel"></select></label>
@@ -265,6 +274,7 @@
   let temperatureGeneration = 0;
   let retentionPlan = null;
   let pendingCampaignReview = null;
+  let pendingCampaignEditor = null;
   let resendSession=null,resendReview=null,resendGeneration=0,resendSaving=false;
   let leadDeletionSaving=false,leadDeletionGeneration=0;
   let pendingCampaignGeneration = 0;
@@ -726,7 +736,34 @@
   function renderCampaignRouteSummary(){const all=$('#routingMode').value==='round_robin'&&$('#campaignAllLines').checked,ids=campaignRouteIds(),lines=state?.instances||[];if(pendingCampaignReview&&pendingCampaignReview.origin!=='campaign'&&JSON.stringify(pendingCampaignReview.input.instanceIds)!==JSON.stringify(ids))clearPendingCampaignReview();$('#fallbackInstances').disabled=false;$('#selectCampaignLines').disabled=false;$('#campaignAllLines').disabled=$('#routingMode').value!=='round_robin';if(all)for(const option of $('#fallbackInstances').options||$('#fallbackInstances').children||[])option.selected=option.value!==$('#primaryInstance').value&&ids.includes(option.value);renderCampaignLineChoices(ids);$('#campaignRouteSummary').textContent=($('#routingMode').value==='round_robin'?'Rodízio configurado com ':'Linhas configuradas: ')+ids.length+' linha(s): '+ids.map(id=>{const line=lines.find(item=>item.id===id);return line?.label||line?.name||'Linha indisponível';}).join(', ')+'. Confira o intervalo abaixo antes de criar ou revisar a remessa.';}
   function campaignInput(){const primaryInstanceId=$('#primaryInstance').value;if(!primaryInstanceId)throw new Error('Selecione a linha principal.');const instanceIds=campaignRouteIds(),routingMode=$('#routingMode').value;if(routingMode==='round_robin'&&instanceIds.length<2)throw new Error('O rodízio precisa de pelo menos duas linhas. Inclua as outras linhas ou escolha Linha principal.');const senderName=$('#senderName').value.trim();if(!senderName)throw new Error('Informe o nome do atendente.');const minimum=Number($('#minDelay').value),maximum=Number($('#maxDelay').value);if(!Number.isInteger(minimum)||!Number.isInteger(maximum)||minimum<1||maximum<minimum||maximum>86400)throw new Error('Informe intervalos inteiros entre 1 e 86400 segundos, com máximo maior ou igual ao mínimo.');const model=campaignModel();return {name:$('#campaignName').value.trim(),senderName,modelId:model.id,modelVersion:model.version,instanceIds,primaryInstanceId,fallbackInstanceIds:instanceIds.filter(id=>id!==primaryInstanceId),failoverMode:$('#failoverMode').value,routingMode,minDelayMs:minimum*1000,maxDelayMs:maximum*1000,deliverySchedule:{enabled:$('#scheduleEnabled').value==='true',timeZone:'America/Sao_Paulo',weekdays:[1,2,3,4,5],start:$('#scheduleStart').value,end:$('#scheduleEnd').value}};}
   function campaignConfirmation(campaign){const lines=state?.instances||[];return `Modelo: ${campaign.modelName||'texto personalizado'}${campaign.modelVersion?' v'+campaign.modelVersion:''}.\nLinhas: ${(campaign.instanceIds||[]).map(id=>{const line=lines.find(item=>item.id===id);return line?.label||line?.name||'indisponível';}).join(', ')}.\nIntervalo: ${Number(campaign.minDelayMs)/1000} a ${Number(campaign.maxDelayMs)/1000} segundos.\nHorário: ${campaignScheduleDescription(campaign.deliverySchedule)}.\nMensagem salva nesta remessa:\n${campaign.template||''}`;}
-  function clearPendingCampaignReview(){pendingCampaignGeneration++;pendingCampaignReview=null;$('#campaignPendingReview').classList.add('hidden');$('#pendingCampaignSummary').textContent='';$('#pendingCampaignMessage').textContent='';$('#pendingCampaignNotice').textContent='';$('#confirmPendingCampaign').disabled=false;}
+  function clearPendingCampaignReview(){pendingCampaignGeneration++;pendingCampaignReview=null;pendingCampaignEditor=null;$('#campaignPendingReview').classList.add('hidden');$('#pendingCampaignSummary').textContent='';$('#pendingCampaignMessage').textContent='';$('#pendingCampaignNotice').textContent='';$('#pendingCampaignContext').textContent='';$('#confirmPendingCampaign').disabled=true;$('#previewPendingCampaign').disabled=false;}
+  function pendingEditorInput(){
+    if(!pendingCampaignEditor)throw new Error('Abra Revisar pendentes na campanha que deseja alterar.');
+    const minimum=Number($('#pendingCampaignMinimum').value),maximum=Number($('#pendingCampaignMaximum').value);
+    if(!Number.isInteger(minimum)||!Number.isInteger(maximum)||minimum<1||maximum<1||minimum>86400||maximum>86400)throw new Error('Informe intervalos inteiros de 1 a 86400 segundos.');
+    if(maximum<minimum)throw new Error(`O máximo (${maximum} s) não pode ser menor que o mínimo (${minimum} s). Para intervalo fixo de ${maximum} s, informe ${maximum} nos dois campos.`);
+    const original=pendingCampaignEditor.input.deliverySchedule||{enabled:false};
+    return {...pendingCampaignEditor.input,minDelayMs:minimum*1000,maxDelayMs:maximum*1000,deliverySchedule:{...original,enabled:$('#pendingCampaignKeepSchedule').checked}};
+  }
+  function invalidatePendingEditor(){
+    if(pendingCampaignSaving||!pendingCampaignEditor)return;
+    pendingCampaignGeneration++;pendingCampaignReview=null;$('#confirmPendingCampaign').disabled=true;$('#pendingCampaignSummary').textContent='';$('#pendingCampaignMessage').textContent='';$('#pendingCampaignNotice').textContent='Alterações ainda não salvas. Clique em Conferir alterações dos pendentes.';
+    $('#pendingCampaignSchedule').textContent=$('#pendingCampaignKeepSchedule').checked?'Horário mantido: '+campaignScheduleDescription(pendingCampaignEditor.input.deliverySchedule):'Sem restrição de dias ou horário após retomar esta campanha.';
+  }
+  async function previewPendingEditor(){
+    if(pendingCampaignSaving||!pendingCampaignEditor||!expansionAllowed()||!canManage())return;
+    invalidatePendingEditor();const generation=pendingCampaignGeneration,editor=pendingCampaignEditor;
+    try{const input=pendingEditorInput();$('#previewPendingCampaign').disabled=true;
+      const review=await api(`/api/campaigns/${encodeURIComponent(editor.id)}/pending/preview`,{method:'POST',body:JSON.stringify(input)});
+      if(generation!==pendingCampaignGeneration||editor!==pendingCampaignEditor||!expansionAllowed())return;
+      pendingCampaignReview={id:editor.id,input,origin:'campaign',...review};
+      $('#pendingCampaignSummary').textContent=`${review.pendingCount} mensagem(ns) sem tentativa; ${review.changedMessages} texto(s) serão atualizados. Modelo ${review.next.modelName||''} v${review.next.modelVersion||''}; ${review.next.instanceIds.length} linha(s); intervalo de ${review.next.minDelayMs/1000} a ${review.next.maxDelayMs/1000} segundos. Horário: ${campaignScheduleDescription(review.next.deliverySchedule)}. Mensagens já processadas serão preservadas. A remessa continuará pausada.`;
+      $('#pendingCampaignMessage').textContent=review.preview.message;$('#pendingCampaignNotice').textContent='Confira os intervalos, horários e a mensagem; depois clique em Salvar revisão sem enviar.';$('#confirmPendingCampaign').disabled=false;
+    }catch(error){if(generation===pendingCampaignGeneration)$('#pendingCampaignNotice').textContent=error.message;}
+    finally{if(editor===pendingCampaignEditor)$('#previewPendingCampaign').disabled=false;}
+  }
+  for(const id of ['pendingCampaignMinimum','pendingCampaignMaximum','pendingCampaignKeepSchedule'])for(const event of ['input','change'])$('#'+id).addEventListener(event,invalidatePendingEditor);
+  $('#previewPendingCampaign').onclick=previewPendingEditor;
 
   function render() { renderSummary(); renderInstances(); renderLeads(); renderCampaigns(); renderModels(); }
   const reviewFilters = () => ({sourceKey:$('#sourceFileFilter').value||'all',infractionCode:$('#infractionFilter').value});
@@ -839,13 +876,15 @@
         if(!confirm('Atualizar somente este rascunho com a configuração do formulário? Nenhuma mensagem será enviada.\n'+campaignConfirmation({...input,modelName:model.name,template:model.template})))return;
         button.disabled=true;await api(`/api/campaigns/${encodeURIComponent(campaign.id)}`,{method:'PUT',body:JSON.stringify({...input,expectedConfigurationVersion})});await load('Rascunho atualizado. Confira o texto, as linhas e o intervalo salvos antes de ativar.');
       }else if(action==='review-pending'){
-        clearPendingCampaignReview();const generation=pendingCampaignGeneration;const input={...pendingCampaignInput(campaign),expectedConfigurationVersion};button.disabled=true;
-        const review=await api(`/api/campaigns/${encodeURIComponent(campaign.id)}/pending/preview`,{method:'POST',body:JSON.stringify(input)});
-        if(generation!==pendingCampaignGeneration||!expansionAllowed())return;
-        pendingCampaignReview={id:campaign.id,input,origin:'campaign',...review};
-        $('#pendingCampaignSummary').textContent=`${review.pendingCount} mensagem(ns) sem tentativa; ${review.changedMessages} texto(s) serão atualizados. Modelo ${review.next.modelName||''} v${review.next.modelVersion||''}; ${review.next.instanceIds.length} linha(s); intervalo de ${review.next.minDelayMs/1000} a ${review.next.maxDelayMs/1000} segundos. Mensagens já processadas serão preservadas. A remessa continuará pausada.`;
-        $('#pendingCampaignMessage').textContent=review.preview.message;$('#pendingCampaignNotice').textContent='Confira a mensagem e clique em Salvar revisão sem enviar. Depois você poderá retomar a fila revisada.';$('#campaignPendingReview').classList.remove('hidden');$('#campaignPendingReview').scrollIntoView?.({behavior:'smooth',block:'start'});
+        clearPendingCampaignReview();clearResend();button.disabled=true;
+        const input={...pendingCampaignInput(campaign),expectedConfigurationVersion};pendingCampaignEditor={id:campaign.id,input};
+        $('#pendingCampaignContext').textContent='Editando a fila original: '+campaign.name;
+        $('#pendingCampaignMinimum').value=String(Number(campaign.minDelayMs)/1000);$('#pendingCampaignMaximum').value=String(Number(campaign.maxDelayMs)/1000);
+        $('#pendingCampaignKeepSchedule').checked=campaign.deliverySchedule?.enabled===true;$('#pendingCampaignKeepSchedule').disabled=!campaign.deliverySchedule?.enabled;
+        $('#campaignPendingReview').classList.remove('hidden');$('#campaignPendingReview').scrollIntoView?.({behavior:'smooth',block:'start'});await previewPendingEditor();
       }else if(action==='pause'||action==='resume'){
+        if(action==='resume'&&resendSession?.campaign.id===campaign.id)throw new Error('Os campos do reenvio não alteram a fila original. Clique em Revisar pendentes para mudar seus intervalos e horários. Para manter a configuração salva, cancele o formulário de reenvio antes de retomar.');
+        if(action==='resume'&&pendingCampaignEditor?.id===campaign.id)throw new Error('Salve a revisão dos pendentes ou cancele a edição antes de retomar a campanha.');
         if(action==='resume'&&campaignModelChanged(campaign))throw new Error('A fila guarda uma versão anterior do modelo. Use Revisar pendentes com a configuração acima antes de retomar.');
         if(!confirm(action==='pause'?'Pausar os próximos envios desta campanha? Uma mensagem já em processamento pode concluir.':(campaign.sourceCampaignId?'Iniciar o reenvio REAL aos destinatários conferidos? Os dias e horários salvos serão respeitados.\n':'Retomar somente os envios pendentes? Mensagens já confirmadas não serão reenviadas.\n')+campaignConfirmation(campaign)))return;
         button.disabled=true;await api(`/api/campaigns/${encodeURIComponent(campaign.id)}/${action}`,{method:'POST',body:JSON.stringify({expectedConfigurationVersion})});await load(action==='pause'?'Campanha pausada.':'Fila revisada retomada sem recriar envios.');
@@ -856,7 +895,7 @@
   $('#confirmPendingCampaign').onclick=async()=>{
     if(pendingCampaignSaving||!pendingCampaignReview||!expansionAllowed()||!canManage())return;
     const review=pendingCampaignReview,generation=pendingCampaignGeneration;
-    try{if(Date.parse(review.expiresAt)<=Date.now())throw new Error('A revisão expirou. Confira os pendentes novamente.');if(!confirm(`Salvar a revisão de ${review.pendingCount} mensagem(ns) ainda sem tentativa? A remessa continuará pausada e nenhuma mensagem será enviada agora.`))return;
+    try{if(JSON.stringify(pendingEditorInput())!==JSON.stringify(review.input))throw new Error('Os intervalos ou horários mudaram. Confira as alterações dos pendentes novamente.');if(Date.parse(review.expiresAt)<=Date.now())throw new Error('A revisão expirou. Confira os pendentes novamente.');if(!confirm(`Salvar a revisão de ${review.pendingCount} mensagem(ns) ainda sem tentativa?\nIntervalo: ${review.input.minDelayMs/1000} a ${review.input.maxDelayMs/1000} segundos.\nHorário: ${campaignScheduleDescription(review.input.deliverySchedule)}.\nA remessa continuará pausada e nenhuma mensagem será enviada agora.`))return;
       pendingCampaignSaving=true;$('#confirmPendingCampaign').disabled=true;
       await api(`/api/campaigns/${encodeURIComponent(review.id)}/pending`,{method:'PUT',body:JSON.stringify({...review.input,confirmed:true,reviewToken:review.reviewToken})});
       if(generation!==pendingCampaignGeneration||!expansionAllowed())return;
