@@ -1,4 +1,4 @@
-import { normalizeBrazilianMobile } from './phone.js';
+import { directMessagePhone } from './phone.js';
 
 function text(value) {
   return String(value || '').trim();
@@ -9,7 +9,7 @@ export function normalizeInboundEvent(event) {
   if (name !== 'messages.upsert') return null;
   const data = event?.data || {};
   const key = data.key || {};
-  if (key.fromMe || !text(key.remoteJid).endsWith('@s.whatsapp.net')) return null;
+  if (key.fromMe) return null;
   const message = data.message || {};
   const body = text(
     message.conversation
@@ -18,7 +18,7 @@ export function normalizeInboundEvent(event) {
     || message.videoMessage?.caption
   );
   if (!body) return null;
-  const phone = normalizeBrazilianMobile(text(key.remoteJid).replace(/@.*$/, ''));
+  const phone = directMessagePhone(data);
   if (!phone) return null;
   return { phone, body, messageId: text(key.id), pushName: text(data.pushName) };
 }

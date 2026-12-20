@@ -541,10 +541,10 @@ test('a number changed by QR cannot reassign the sender of an earlier remittance
   ui.run(`state.instances[0].phoneNumber='5511966660002';`);
   const after=ui.run(`recipientRowsHtml([historicalRecipient],true)`);
   assert.equal(after,before);
-  assert.match(after,/Linha: same-line · Número no envio: 5511988880001/);
+  assert.match(after,/Linha: same-line · Número que envia: 5511988880001/);
   assert.doesNotMatch(after,/5511966660002/);
   const legacy=ui.run(`recipientRowsHtml([{...historicalRecipient,senderPhone:''}],true)`);
-  assert.match(legacy,/Número no envio: Número não registrado/);
+  assert.match(legacy,/Número que envia: Número não registrado/);
   assert.doesNotMatch(legacy,/5511988880001|5511966660002/);
   const untrusted=ui.run(`recipientRowsHtml([{...historicalRecipient,senderPhone:'<img src=x onerror=alert(1)>'}],true)`);
   assert.match(untrusted,/&lt;img/);assert.doesNotMatch(untrusted,/<img/);

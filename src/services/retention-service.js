@@ -64,6 +64,15 @@ export class RetentionService {
     return actorId;
   }
 
+  previewConversation(conversationId, context = {}) {
+    const actorId = this.actor(context);
+    const conversation = this.store.state.attendance?.conversations.find(item => item.id === conversationId);
+    if (!conversation) fail('Conversa não encontrada.', 404);
+    if (conversation.assignment && Date.parse(conversation.assignment.expiresAt) > Number(this.clock()) && conversation.assignment.actorId !== actorId) fail('Libere o atendimento atribuído a outro usuário antes de apagar.', 409);
+    if (conversation.messages.some(message => pendingReason(message))) fail('Há envios em andamento ou sem confirmação nesta conversa. Confira-os antes de apagar.', 409);
+    return this.preview({ from: '1970-01-01', to: '2099-12-31', conversationId }, context);
+  }
+
   preview(input = {}, context = {}) {
     const actorId = this.actor(context);
     const now = Number(this.clock());
@@ -73,11 +82,14 @@ export class RetentionService {
     if (from >= to) fail('O início deve ser anterior ao fim do período.');
     const instance = String(input.instance || '').trim();
     if (instance && !this.store.state.instances.some(line => line.name === instance)) fail('Linha não encontrada.', 404);
+    const conversationId = String(input.conversationId || '');
+    if (conversationId && !this.store.state.attendance?.conversations.some(c => c.id === conversationId)) fail('Conversa não encontrada.', 404);
     const selections = [];
     const counts = { messages: 0, media: 0, conversations: 0 };
     let skippedWithoutStableId = 0;
     let skippedInFlight = 0; let skippedUnconfirmed = 0;
     for (const conversation of this.store.state.attendance?.conversations || []) {
+      if (conversationId && conversation.id !== conversationId) continue;
       if (instance && conversation.instance !== instance) continue;
       const messageIds = [];
       for (const message of conversation.messages || []) {
@@ -91,7 +103,7 @@ export class RetentionService {
       if (messageIds.length) { counts.conversations++; selections.push({ conversationId: conversation.id, instance: conversation.instance, phone: conversation.phone, messageIds }); }
     }
     const planId = crypto.randomBytes(32).toString('hex');
-    const plan = { actorId, from, to, instance, selections, counts, skippedInFlight, skippedUnconfirmed, expires: now + 5 * 60000 };
+    const plan = { actorId, from, to, instance, conversationId, selections, counts, skippedInFlight, skippedUnconfirmed, expires: now + 5 * 60000 };
     this.plans.set(planId, plan);
     return { planId, expiresAt: new Date(plan.expires).toISOString(), scope: 'panel_only', enabled: this.enabled, canConfirm: this.enabled, from: new Date(from).toISOString(), toExclusive: new Date(to).toISOString(), timeZone: ZONE, instance, counts, skippedWithoutStableId, skippedInFlight, skippedUnconfirmed, confirmationText: RETENTION_CONFIRMATION, preservesRemittancesAndStatistics: true, deletesWhatsAppMessages: false };
   }
@@ -103,6 +115,7 @@ export class RetentionService {
     const plan = this.plans.get(planId);
     if (!plan || plan.expires <= Number(this.clock())) { this.plans.delete(planId); fail('Prévia expirada ou já utilizada. Gere uma nova prévia.', 410); }
     if (plan.actorId !== actorId) fail('A prévia pertence a outro usuário.', 403);
+    if ((plan.conversationId || '') !== String(input.conversationId || '')) fail('A prévia não corresponde à conversa selecionada.', 409);
     if (input.confirmation !== RETENTION_CONFIRMATION) fail(`Confirme digitando: ${RETENTION_CONFIRMATION}.`);
     this.plans.delete(planId); // Claim once before committing or awaiting media cleanup.
     const deleted = { messages: 0, media: 0, conversations: 0 };
@@ -119,6 +132,7 @@ export class RetentionService {
       for (const selection of plan.selections) {
         const conversation = byId.get(selection.conversationId);
         if (!conversation || conversation.instance !== selection.instance || conversation.phone !== selection.phone) continue;
+        if (plan.conversationId && conversation.assignment && Date.parse(conversation.assignment.expiresAt) > Number(this.clock()) && conversation.assignment.actorId !== actorId) fail('Atendimento atribuído a outro usuário.', 409);
         const selected = new Set(selection.messageIds);
         const remaining = [];
         let changed = false;
@@ -147,6 +161,12 @@ export class RetentionService {
           if (!remaining.length) conversation.historyClearedAt = at;
           conversation.unread = Math.min(Number(conversation.unread) || 0, remaining.filter(message => message.direction === 'inbound').length);
           affectedConversations++;
+        }
+      }
+      if (plan.conversationId) {
+        const conversation = byId.get(plan.conversationId);
+        if (conversation && !conversation.messages.length) {
+          conversation.historyClearedAt = at;conversation.unread = 0;delete conversation.assignment;
         }
       }
       state.audit ||= [];

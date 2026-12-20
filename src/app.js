@@ -165,6 +165,13 @@ export function createHandler({ service, config, activation, attendance, team, m
           return sendJson(res, 200, attendance.list(query).map(withContext));
         }
         if (url.pathname === '/api/attendance/conversations' && req.method === 'POST') { const { json } = await readBody(req); const messageQuery = url.searchParams.has('limit') || url.searchParams.has('before') ? { limit: url.searchParams.get('limit') ?? undefined, before: url.searchParams.get('before') ?? undefined } : undefined; return sendJson(res, 201, attendance.startConversation(json, messageQuery)); }
+        const conversationDeletion = url.pathname.match(/^\/api\/attendance\/conversations\/([^/]+)\/deletion\/(preview|confirm)$/);
+        if (conversationDeletion && req.method === 'POST' && retention) {
+          manage();const [,id,action]=conversationDeletion;const conversationId=decodeURIComponent(id),context={actorId:principal.id||'root'};
+          const {json}=await readBody(req);
+          if(action==='preview')return sendJson(res,200,retention.previewConversation(conversationId,context));
+          return sendJson(res,200,await retention.confirm({...json,conversationId},context));
+        }
         const conversationMatch = url.pathname.match(/^\/api\/attendance\/conversations\/([^/]+)(?:\/(read|messages|forward|claim|release))?$/);
         if (conversationMatch) {
           const [, conversationId, action] = conversationMatch;

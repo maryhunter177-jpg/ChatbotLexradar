@@ -68,7 +68,7 @@ export class EvolutionClient {
   fetchInstances() { return this.request('GET', '/instance/fetchInstances'); }
   sendText(name, number, text) { return this.request('POST', `/message/sendText/${encodeURIComponent(name)}`, { number, text }); }
   sendAudio(name, number, base64, mimeType) {
-    return this.request('POST', `/message/sendWhatsAppAudio/${encodeURIComponent(name)}`, { number, audio: `data:${mimeType};base64,${base64}`, encoding: true });
+    return this.request('POST', `/message/sendWhatsAppAudio/${encodeURIComponent(name)}`, { number, audio: base64, encoding: true });
   }
   sendMedia(name, number, attachment, caption = '') {
     return this.request('POST', `/message/sendMedia/${encodeURIComponent(name)}`, {

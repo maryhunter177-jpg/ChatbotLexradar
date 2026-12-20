@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { uniquePhones, maskPhone } from '../domain/phone.js';
+import { uniquePhones, maskPhone, phonePeerKey } from '../domain/phone.js';
 import { buildProfileTemplate, renderTemplate, validateTemplate, TEMPLATE_VARIABLES } from '../domain/template.js';
 import { isOptOutMessage, normalizeInboundEvent } from '../domain/inbound.js';
 import { isWithinDeliverySchedule, normalizeDeliverySchedule } from '../domain/schedule.js';
@@ -1032,7 +1032,8 @@ export class BotService {
         if (!state.suppressedPhones.includes(inbound.phone)) state.suppressedPhones.push(inbound.phone);
         let leadsBlocked = 0; let jobsCancelled = 0;
         for (const lead of state.leads) {
-          if (!lead.phones.includes(inbound.phone)) continue;
+          if (!lead.phones.some(phone => phonePeerKey(phone) === phonePeerKey(inbound.phone))) continue;
+          for (const phone of lead.phones) if (phonePeerKey(phone) === phonePeerKey(inbound.phone) && !state.suppressedPhones.includes(phone)) state.suppressedPhones.push(phone);
           lead.contactPermission = 'blocked'; lead.permissionReason = 'Descadastro solicitado pelo WhatsApp.'; lead.optOutAt = nowIso();
           leadsBlocked += 1;
           for (const job of state.jobs) if (job.leadId === lead.id && job.status === 'queued') { job.status = 'cancelled'; job.error = 'Descadastro solicitado antes do envio.'; jobsCancelled += 1; }

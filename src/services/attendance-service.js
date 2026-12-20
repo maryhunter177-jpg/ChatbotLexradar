@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { normalizeBrazilianMobile } from '../domain/phone.js';
+import { normalizeBrazilianMobile, phonePeerKey, directMessagePhone } from '../domain/phone.js';
 import { isOptOutMessage } from '../domain/inbound.js';
 import { decodeAudio, decodeAttachment, safeFileName } from './attendance-media.js';
 import { tombstoneKeys } from './retention-service.js';
@@ -31,15 +31,21 @@ const originalTime = data => {
 const replied = (c, receipts = [], lastCampaignAt = 0) => {
   let campaignAt = lastCampaignAt;
   for (const message of c.messages) if (message.jobId && message.direction === 'outbound') campaignAt = Math.max(campaignAt, Date.parse(message.originalAt || message.at) || 0);
-  return c.messages.some(m => m.direction === 'inbound' && (Date.parse(m.originalAt || m.at) || 0) >= campaignAt) || receipts.some(m => m.instance === c.instance && m.phone === c.phone && (Date.parse(m.originalAt) || 0) >= campaignAt);
+  return c.messages.some(m => m.direction === 'inbound' && (Date.parse(m.originalAt || m.at) || 0) >= campaignAt) || receipts.some(m => m.instance === c.instance && phonePeerKey(m.phone) === phonePeerKey(c.phone) && (Date.parse(m.originalAt) || 0) >= campaignAt);
 };
 const responseLookup = state => {
   const receiptsByPeer = new Map(); const latestByPeer = new Map();
-  const peerKey = (instance, phone) => `${instance}\0${phone}`;
+  const peerKey = (instance, phone) => `${instance}\0${phonePeerKey(phone)}`;
   for (const receipt of state.responseReceipts || []) {
     const key = peerKey(receipt.instance, receipt.phone);
     if (!receiptsByPeer.has(key)) receiptsByPeer.set(key, []);
     receiptsByPeer.get(key).push(receipt);
+  }
+  for (const conversation of state.attendance?.conversations || []) for (const message of conversation.messages || []) {
+    if (message.direction !== 'inbound') continue;
+    const key = peerKey(conversation.instance, conversation.phone);
+    if (!receiptsByPeer.has(key)) receiptsByPeer.set(key, []);
+    receiptsByPeer.get(key).push({ instance: conversation.instance, phone: conversation.phone, originalAt: message.originalAt || message.at });
   }
   const lines = new Map(state.instances.map(line => [line.id, line.name]));
   for (const job of state.jobs || []) if (['sent', 'delivered', 'read'].includes(job.status)) {
@@ -99,7 +105,7 @@ export class AttendanceService {
   startConversation({ instance, phone, name = '' }, messageQuery) {
     const paging = messageQuery === undefined ? null : messagePageQuery(messageQuery);
     const line = this.store.state.instances.find(item => item.name === instance);
-    if (!line || !['attendance', 'support'].includes(line.role)) fail('Escolha uma linha de atendimento ou suporte.');
+    if (!line || line.deletedAt || line.enabled === false || !['dispatch', 'attendance', 'support'].includes(line.role || 'dispatch')) fail('Escolha uma linha habilitada para abrir o atendimento.');
     const normalized = normalizeBrazilianMobile(phone);
     if (!normalized) fail('Telefone inválido.');
     let conversation = this.store.state.attendance.conversations.find(c => c.instance === instance && c.phone === normalized);
@@ -289,14 +295,12 @@ export class AttendanceService {
     for (const data of items) {
       const key = data?.key;
       if (!key?.id) continue;
-      const remote = String(key.remoteJid || '');
-      const trustedPn = String(data.senderPn || '');
-      if (!remote.endsWith('@s.whatsapp.net') && !(remote.endsWith('@lid') && /^\d+(?:@s\.whatsapp\.net)?$/.test(trustedPn))) continue;
-      const phone = normalizeBrazilianMobile((remote.endsWith('@lid') ? trustedPn : remote).split('@')[0]);
+      const phone = directMessagePhone(data);
       if (!phone) continue;
       const removed = new Set((this.store.state.messageTombstones || []).map(item => item.id));
       if (tombstoneKeys(instance, phone, { externalId: key.id }).some(id => removed.has(id))) { results.push({ duplicate: true, removed: true }); continue; }
-      let c = this.store.state.attendance.conversations.find(c => c.instance === instance && c.phone === phone);
+      let c = this.store.state.attendance.conversations.find(c => c.instance === instance && c.phone === phone)
+        || this.store.state.attendance.conversations.find(c => c.instance === instance && phonePeerKey(c.phone) === phonePeerKey(phone));
       if (c?.messages.some(m => m.externalId === key.id)) { results.push({ duplicate: true }); continue; }
       let payload = data.message || {};
       for (let depth = 0; depth < 5; depth++) {
@@ -324,7 +328,7 @@ export class AttendanceService {
       const lineRole = this.store.state.instances.find(line => line.name === instance)?.role || 'dispatch';
       const autoRoles = settings.autoReplyRoles || ['dispatch'];
       const latestReply = Math.max(Date.parse(c.lastAutoReplyAt || '1970-01-01'), Date.parse(c.lastHumanReplyAt || '1970-01-01'));
-      if (!key.fromMe && !isOptOutMessage(text) && settings.autoReplyEnabled && autoRoles.includes(lineRole) && this.attendanceEnabled && !this.store.state.suppressedPhones?.includes(phone) && Date.now() - latestReply >= settings.cooldownHours * 3600000) {
+      if (!key.fromMe && !isOptOutMessage(text) && settings.autoReplyEnabled && autoRoles.includes(lineRole) && this.attendanceEnabled && !this.store.state.suppressedPhones?.some(item => phonePeerKey(item) === phonePeerKey(phone)) && Date.now() - latestReply >= settings.cooldownHours * 3600000) {
         c.lastAutoReplyAt = stamp(); // Claim before awaiting: concurrent deliveries cannot trigger duplicate replies.
         this.store.save();
         try { await this.send(c.id, { text: settings.autoReplyText, requestId: `auto:${key.id}` }); }
@@ -346,7 +350,7 @@ export class AttendanceService {
     if (!this.attendanceEnabled) fail('Envios do atendimento estão desligados para validação.');
     const line = this.store.state.instances.find(line => line.name === c.instance);
     if (!line || line.enabled === false || !['open', 'connected'].includes(line.state)) fail('Linha da conversa desconectada.');
-    if (this.store.state.suppressedPhones?.includes(c.phone)) fail('Contato solicitou interrupção das mensagens.');
+    if (this.store.state.suppressedPhones?.some(phone => phonePeerKey(phone) === phonePeerKey(c.phone))) fail('Contato solicitou interrupção das mensagens.');
     const text = String(input.text || '').trim();
     const audio = input.audio;
     const attachment = input.attachment;

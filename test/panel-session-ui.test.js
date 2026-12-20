@@ -136,3 +136,59 @@ test('a late API result cannot repopulate private views or log out a newer sessi
     assert.equal(ui.run('hasTeamSession()'), true);
   }
 });
+
+function remittanceReport(sent = 1) {
+  return { id: 'report', name: 'Remessa de teste', status: 'paused', model: { name: 'Modelo' },
+    progress: { total: 20, sent, pending: 20 - sent, failed: 0, unknown: 0 },
+    totals: { remittances: 1, contacts: 20, responded: 0, withoutResponse: sent },
+    items: [{ id: 'report', name: 'Remessa de teste', displayName: 'ABC1D23', phone: '5511999990001', status: 'sent', progress: { total: 20, sent, pending: 20 - sent } }],
+    pagination: { page: 1, totalPages: 2, total: 20 } };
+}
+
+test('refreshing remittance history also refreshes the open recipient list and preserves form edits and pagination', async () => {
+  let sent = 1;
+  const ui = await panel(async path => path.startsWith('/api/expansion/') ? remittanceReport(sent) : {});
+  ui.run(`teamCookieSession=true;teamPrincipal=${JSON.stringify(principal)};activeArea='remittances';recipientsPage=2;`);
+  await ui.run("loadRemittanceDetail('report')");
+  assert.match(ui.elements.get('remittanceContext').innerHTML, /1 enviados de 20/);
+  ui.elements.get('resendMinimum').value = '120';
+  ui.elements.get('resendMaximum').value = '240';
+  sent = 3;
+  await ui.run('loadRemittances()');
+  assert.match(ui.elements.get('remittanceContext').innerHTML, /3 enviados de 20/);
+  assert.match(ui.elements.get('remittanceList').innerHTML, /3 enviados de 20/);
+  assert.equal(ui.elements.get('resendMinimum').value, '120');
+  assert.equal(ui.elements.get('resendMaximum').value, '240');
+  assert.ok(ui.requests.some(request => request.path.includes('/remittances/report?page=2')));
+  assert.ok(ui.requests.every(request => !request.method || request.method === 'GET'));
+});
+
+test('remittance polling skips hidden pages, other areas and logged-out sessions and prevents overlapping polls', async () => {
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const ui = await panel(async () => waiting);
+  await ui.run('refreshRemittanceProgress()');
+  ui.run(`teamCookieSession=true;teamPrincipal=${JSON.stringify(principal)};activeArea='attendance';`);
+  await ui.run('refreshRemittanceProgress()');
+  ui.run("activeArea='remittances';document.visibilityState='hidden';");
+  await ui.run('refreshRemittanceProgress()');
+  assert.equal(ui.requests.length, 0);
+  ui.run("document.visibilityState='visible';");
+  const first = ui.run('refreshRemittanceProgress()');
+  await ui.run('refreshRemittanceProgress()');
+  assert.equal(ui.requests.length, 1);
+  release(remittanceReport());await first;
+  assert.equal(ui.run('refreshingRemittances'), false);
+});
+
+test('failed background detail refresh keeps the last recipient list and marks it as potentially outdated', async () => {
+  let fail = false;
+  const ui = await panel(async path => fail && path.includes('/remittances/report') ? { __status: 503, error: 'Indisponível' } : remittanceReport());
+  ui.run(`teamCookieSession=true;teamPrincipal=${JSON.stringify(principal)};activeArea='remittances';`);
+  await ui.run("loadRemittanceDetail('report')");
+  const previous = ui.elements.get('remittanceRecipients').innerHTML;
+  fail = true;
+  await ui.run('refreshRemittanceProgress()');
+  assert.equal(ui.elements.get('remittanceRecipients').innerHTML, previous);
+  assert.match(ui.elements.get('remittanceDetailNotice').textContent, /desatualizados/);
+});

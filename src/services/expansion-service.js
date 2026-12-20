@@ -1,3 +1,4 @@
+import { phonePeerKey } from '../domain/phone.js';
 const ZONE = 'America/Sao_Paulo';
 const DAY = 86400000;
 const temperatureAliases = { cold: 'cold', frio: 'cold', warm: 'warm', morno: 'warm', hot: 'hot', quente: 'hot', unclassified: 'unclassified' };
@@ -103,7 +104,7 @@ export class ExpansionService {
     const conversations = state.attendance?.conversations || [];
     const conversationMap = new Map();
     for (const c of conversations) {
-      const key = `${c.instance}\0${c.phone}`;
+      const key = `${c.instance}\0${phonePeerKey(c.phone)}`;
       if (!conversationMap.has(key) || String(c.updatedAt || '') > String(conversationMap.get(key).updatedAt || '')) conversationMap.set(key, c);
     }
     const rows = state.jobs.map(job => {
@@ -111,7 +112,7 @@ export class ExpansionService {
       const lead = { ...(leads.get(job.leadId) || {}), ...(job.leadSnapshot || {}) };
       const line = instances.get(job.instanceId);
       const instanceName = job.instanceName || line?.name || '';
-      const conversation = conversationMap.get(`${instanceName}\0${job.phone}`);
+      const conversation = conversationMap.get(`${instanceName}\0${phonePeerKey(job.phone)}`);
       const type = lead.type === 'process' ? 'process' : 'infraction';
       const sentAt = Number.isFinite(instant(job.sentAt)) ? new Date(instant(job.sentAt)).toISOString() : '';
       const isConfirmed = confirmedStatuses.has(job.status) && Boolean(sentAt);
@@ -130,7 +131,7 @@ export class ExpansionService {
     });
     const byPeer = new Map();
     for (const row of rows) if (row.isConfirmed && row.instanceName && row.phone) {
-      const key = `${row.instanceName}\0${row.phone}`;
+      const key = `${row.instanceName}\0${phonePeerKey(row.phone)}`;
       if (!byPeer.has(key)) byPeer.set(key, []);
       byPeer.get(key).push(row);
     }
@@ -139,7 +140,7 @@ export class ExpansionService {
     // the selected period could reassign one answer to an older remittance.
     const responseSources = [...conversations, ...(state.responseReceipts || []).map(receipt => ({ instance: receipt.instance, phone: receipt.phone, messages: [{ ...receipt, direction: 'inbound' }] }))];
     for (const c of responseSources) {
-      const candidates = byPeer.get(`${c.instance}\0${c.phone}`);
+      const candidates = byPeer.get(`${c.instance}\0${phonePeerKey(c.phone)}`);
       if (!candidates?.length) continue;
       for (const message of c.messages || []) {
         if (message.direction !== 'inbound') continue;
@@ -163,7 +164,7 @@ export class ExpansionService {
       && (!filter.temperature || row.temperature === filter.temperature)
       && (!filter.type || row.type === filter.type)
       && (!filter.source || row.source === filter.source || row.sourceBatchId === filter.source)
-      && (!status || !filter.status || row.status === filter.status || (filter.status === 'responded' && row.responded) || (filter.status === 'unanswered' && row.isConfirmed && !row.responded))
+      && (!status || !filter.status || row.status === filter.status || (filter.status === 'sent' && row.isConfirmed) || (filter.status === 'pending' && ['queued','sending'].includes(row.status)) || (filter.status === 'responded' && row.responded) || (filter.status === 'unanswered' && row.isConfirmed && !row.responded))
       && (!filter.search || `${row.name} ${row.phone} ${row.plate} ${row.processNumber} ${row.remittanceName} ${row.source}`.toLocaleLowerCase('pt-BR').includes(filter.search));
   }
 
@@ -260,7 +261,7 @@ export class ExpansionService {
   context(conversationId) {
     const c = this.store.state.attendance?.conversations.find(item => item.id === conversationId);
     if (!c) return null;
-    const rows = this.rows().filter(row => row.instanceName === c.instance && row.phone === c.phone).sort((a, b) => (b.sentAt || b.createdAt).localeCompare(a.sentAt || a.createdAt) || String(b.jobId).localeCompare(String(a.jobId)));
+    const rows = this.rows().filter(row => row.instanceName === c.instance && phonePeerKey(row.phone) === phonePeerKey(c.phone)).sort((a, b) => (b.sentAt || b.createdAt).localeCompare(a.sentAt || a.createdAt) || String(b.jobId).localeCompare(String(a.jobId)));
     if (rows.length) return { ...rows[0], conversationId: c.id };
     const lead = this.store.state.leads.find(item => item.phones?.includes(c.phone));
     return { leadId: lead?.id || '', remittanceId: '', jobId: '', name: lead?.name || c.name || '', displayName: lead?.type === 'process' ? (lead.name || c.name || c.phone) : (lead?.plate || lead?.name || c.name || c.phone), phone: c.phone, plate: lead?.plate || '', type: lead?.type || '', source: lead?.sourceFile || '', sourceFile: lead?.sourceFile || '', sourceBatchId: lead?.sourceBatchId || '', sentAt: '', temperature: temperature(lead?.temperature), responded: c.messages.some(message => message.direction === 'inbound'), lastReturn: c.messages.some(message => message.direction === 'inbound') ? 'Respondeu' : 'Sem resposta', conversationId: c.id, instanceName: c.instance, instance: c.instance };
