@@ -57,6 +57,24 @@ test('recipient filters cover all pages and leave the whole-remittance progress 
   assert.deepEqual(c.store.state,before);
 });
 
+test('recipient order stays in the original queue sequence before and after sends and explicit filters',t=>{
+  const c=fixture(t);
+  c.store.update(s=>{
+    s.jobs[0].status='queued';delete s.jobs[0].sentAt;
+    s.jobs[10].status='sent';s.jobs[10].sentAt='2026-12-20T11:59:59Z';
+  });
+  const ids=c.store.state.jobs.map(job=>job.id);
+  const first=c.expansion.remittance('campaign',{pageSize:20});
+  const second=c.expansion.remittance('campaign',{pageSize:20,page:2});
+  assert.deepEqual(first.items.map(row=>row.jobId),ids.slice(0,20));
+  assert.deepEqual(second.items.map(row=>row.jobId),ids.slice(20,40));
+  assert.equal(first.filters.status,'');assert.equal(first.pagination.total,45);
+  const sent=c.expansion.remittance('campaign',{status:'sent'});
+  assert.deepEqual(sent.items.map(row=>row.jobId),c.store.state.jobs.filter(job=>job.status==='sent').map(job=>job.id));
+  c.store.update(s=>{s.jobs[25].status='sent';s.jobs[25].sentAt='2026-12-20T12:00:00Z';});
+  assert.deepEqual(c.expansion.remittance('campaign',{pageSize:20,page:2}).items.map(row=>row.jobId),ids.slice(20,40));
+});
+
 test('verified alternate JIDs resolve LID replies, but LID digits, groups and conflicting identities do not',async t=>{
   const c=fixture(t),data={key:{id:'new-reply',remoteJid:'123456789@lid',remoteJidAlt:'5531999990001@s.whatsapp.net'},message:{conversation:'Olá'},messageTimestamp:Date.parse('2026-12-18T15:00:00Z')/1000};
   assert.equal(directMessagePhone(data),'5531999990001');

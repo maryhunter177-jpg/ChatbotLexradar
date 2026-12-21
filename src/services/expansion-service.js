@@ -246,7 +246,8 @@ export class ExpansionService {
     const filter = normalizeQuery(query, this.clock(), 'all');
     const allRows = this.rows().filter(row => row.campaignId === id);
     const rows = allRows.filter(row => this.matches(row, filter));
-    rows.sort((a, b) => (b.sentAt || b.createdAt).localeCompare(a.sentAt || a.createdAt) || String(a.id).localeCompare(String(b.id)));
+    // Preserve the original queue order, including after a recipient is sent.
+    // Filtering narrows that sequence before pagination without reordering it.
     return { ...this.remittanceRow(campaign, allRows), filters: publicFilters(filter), matchingRecipients: rows.length, filterBasis: 'recipient_list', progressBasis: 'all_recipients_of_remittance', ...paginate(rows, filter) };
   }
 
