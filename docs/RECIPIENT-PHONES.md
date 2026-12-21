@@ -29,3 +29,7 @@ A classificação explícita Quente, Morno ou Frio do cadastro é exibida nos re
 Históricos antigos separados apenas pelo nono dígito são lidos juntos na mesma linha, com paginação e arquivos preservados. A sincronização de novos envios reutiliza a conversa equivalente. Apagar essa conversa remove o histórico das duas representações e preserva os recibos estatísticos, sem restaurar mensagens apagadas. Linhas diferentes continuam separadas.
 
 Uma resposta só pode ser mostrada quando recebida pelo provedor e pelo bot. Um total agregado de respostas não comprova que um contato específico respondeu. Recibos estatísticos de históricos apagados também não restauram o conteúdo da conversa.
+
+O painel trabalha com conversas individuais. Novas conexões são criadas com o processamento de grupos desativado e sem solicitar importação histórica completa. Isso também deve ser conferido nas linhas antigas durante uma manutenção de recebimento, preservando suas demais preferências.
+
+Uma conexão marcada como aberta e um envio aceito pelo provedor não comprovam o recebimento. A validação operacional deve confirmar a mensagem na linha destinatária e no histórico do painel. Testes reais entre linhas exigem autorização, usam identificação técnica e não podem disparar campanhas nem repetir automaticamente um envio sem confirmação.

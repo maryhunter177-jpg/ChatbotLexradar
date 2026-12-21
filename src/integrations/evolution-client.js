@@ -51,7 +51,9 @@ export class EvolutionClient {
   }
 
   createInstance(name) {
-    const payload = { instanceName: name, qrcode: true, integration: 'WHATSAPP-BAILEYS' };
+    // The panel supports individual conversations. Ignore group traffic in the
+    // connector as well, so group history cannot occupy its receive queue.
+    const payload = { instanceName: name, qrcode: true, integration: 'WHATSAPP-BAILEYS', groupsIgnore: true, syncFullHistory: false };
     if (this.webhookUrl) {
       payload.webhook = {
         enabled: true,
