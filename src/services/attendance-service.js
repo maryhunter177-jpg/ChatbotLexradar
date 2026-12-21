@@ -3,6 +3,7 @@ import { normalizeBrazilianMobile, phonePeerKey, directMessagePhone } from '../d
 import { isOptOutMessage } from '../domain/inbound.js';
 import { decodeAudio, decodeAttachment, safeFileName } from './attendance-media.js';
 import { tombstoneKeys } from './retention-service.js';
+import { sameConversationPeer, peerMessages } from '../domain/conversation-peer.js';
 
 const roles = ['dispatch', 'attendance', 'support'];
 const stamp = () => new Date().toISOString();
@@ -62,9 +63,9 @@ const conversationSummary = (c, hasReplied) => {
   const last = c.messages.at(-1);
     return { id: c.id, instance: c.instance, phone: c.phone, name: c.name, unread: c.unread, updatedAt: c.updatedAt, historyRevision: c.historyRevision || 0, responded, lastReturn: responded ? 'Respondeu' : 'Sem resposta', lastMessageAt: last?.originalAt || last?.at || '', lastMessage: last?.text || (last?.type === 'audio' ? 'Áudio' : last?.fileName || '') };
 };
-const publicMessagePage = ({ conversation, messages, messagePagination, responded }) => {
+const publicMessagePage = ({ conversation, messages, messagePagination, responded, historyRevision }) => {
   const { messages: _history, ...metadata } = conversation;
-  return structuredClone({ ...metadata, responded, lastReturn: responded ? 'Respondeu' : 'Sem resposta', messages, messagePagination });
+  return structuredClone({ ...metadata, ...(historyRevision === undefined ? {} : { historyRevision }), responded, lastReturn: responded ? 'Respondeu' : 'Sem resposta', messages, messagePagination });
 };
 
 export class AttendanceService {
@@ -108,7 +109,7 @@ export class AttendanceService {
     if (!line || line.deletedAt || line.enabled === false || !['dispatch', 'attendance', 'support'].includes(line.role || 'dispatch')) fail('Escolha uma linha habilitada para abrir o atendimento.');
     const normalized = normalizeBrazilianMobile(phone);
     if (!normalized) fail('Telefone inválido.');
-    let conversation = this.store.state.attendance.conversations.find(c => c.instance === instance && c.phone === normalized);
+    let conversation = this.store.state.attendance.conversations.find(c => sameConversationPeer(c, { instance, phone: normalized }));
     if (!conversation) {
       if (paging?.before) throw Object.assign(new Error('O cursor do histórico não está mais disponível. Atualize a conversa.'), { status: 409 });
       conversation = { id: crypto.randomUUID(), instance, phone: normalized, name: String(name).slice(0, 120), unread: 0, messages: [], updatedAt: stamp(), lastAutoReplyAt: '' };
@@ -127,7 +128,7 @@ export class AttendanceService {
     const lines = new Map(state.instances.map(line => [line.id, line]));
     const leads = new Map((state.leads || []).map(lead => [lead.id, lead]));
     const peers = new Map();
-    const peerKey = (instance, phone) => `${instance}\0${phone}`;
+    const peerKey = (instance, phone) => `${instance}\0${phonePeerKey(phone)}`;
     for (const conversation of state.attendance.conversations) {
       const key = peerKey(conversation.instance, conversation.phone);
       if (!peers.has(key)) peers.set(key, conversation);
@@ -185,7 +186,18 @@ export class AttendanceService {
     const hasReplied = responseLookup(this.store.state); const leadSearch = new Map();
     for (const lead of this.store.state.leads || []) for (const phone of lead.phones || []) leadSearch.set(phone, `${leadSearch.get(phone) || ''} ${lead.name || ''} ${lead.plate || ''} ${lead.processNumber || ''}`.toLowerCase());
     if (!['all', 'responded', 'unanswered'].includes(response)) fail('Filtro de resposta inválido.');
-    const conversations = this.store.state.attendance.conversations.filter(c => (!c.historyClearedAt || c.messages.length > 0) && (!instance || c.instance === instance) && (!query || `${c.name} ${c.phone} ${leadSearch.get(c.phone) || ''}`.toLowerCase().includes(query)) && (response === 'all' || hasReplied(c) === (response === 'responded'))).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    const groups = new Map();
+    for (const c of this.store.state.attendance.conversations) {
+      const key = `${c.instance}\0${phonePeerKey(c.phone) || c.phone}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(c);
+    }
+    const views = [...groups.values()].map(group => group.length === 1 ? group[0] : {
+      ...group[0], messages: peerMessages(group, group[0]), unread: group.reduce((sum, c) => sum + (Number(c.unread) || 0), 0),
+      historyRevision: group.reduce((sum, c) => sum + (Number(c.historyRevision) || 0), 0),
+      updatedAt: group.reduce((latest, c) => String(c.updatedAt || '') > latest ? String(c.updatedAt) : latest, '')
+    });
+    const conversations = views.filter(c => (!c.historyClearedAt || c.messages.length > 0) && (!instance || c.instance === instance) && (!query || `${c.name} ${c.phone} ${leadSearch.get(c.phone) || ''}`.toLowerCase().includes(query)) && (response === 'all' || hasReplied(c) === (response === 'responded'))).sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
     return { conversations, hasReplied };
   }
   list(query = {}) {
@@ -207,7 +219,7 @@ export class AttendanceService {
   conversation(id) {
     const result = this.store.state.attendance.conversations.find(c => c.id === id);
     if (!result) fail('Conversa não encontrada.');
-    return structuredClone(result);
+    return structuredClone({ ...result, messages: peerMessages(this.store.state.attendance.conversations, result) });
   }
   selectMessagePage(id, query = {}) {
     const { limit, before } = messagePageQuery(query);
@@ -218,7 +230,7 @@ export class AttendanceService {
     const responded = responseLookup(this.store.state)(conversation);
     // Sort references and timestamps, then clone only the bounded result. Equal
     // timestamps retain persisted order, so ID cursors never skip those messages.
-    const ordered = conversation.messages.map((message, index) => ({ message, index, at: Date.parse(message.originalAt || message.at) || 0 })).sort((a, b) => a.at - b.at || a.index - b.index);
+    const ordered = peerMessages(this.store.state.attendance.conversations, conversation).map((message, index) => ({ message, index, at: Date.parse(message.originalAt || message.at) || 0 })).sort((a, b) => a.at - b.at || a.index - b.index);
     let end = ordered.length;
     if (before) {
       end = ordered.findIndex(item => item.message.id === before);
@@ -228,7 +240,8 @@ export class AttendanceService {
     const messages = ordered.slice(start, end).map(item => item.message);
     const nextBefore = start > 0 ? messages[0]?.id : '';
     if (start > 0 && (typeof nextBefore !== 'string' || !nextBefore)) throw Object.assign(new Error('O histórico não possui identificador estável para continuar a leitura.'), { status: 409 });
-    return { conversation, responded, messages, messagePagination: { pageSize: limit, total: ordered.length, hasMore: start > 0, nextBefore } };
+    const historyRevision = this.store.state.attendance.conversations.filter(peer => sameConversationPeer(peer, conversation)).reduce((sum, peer) => sum + (Number(peer.historyRevision) || 0), 0);
+    return { conversation, responded, messages, historyRevision, messagePagination: { pageSize: limit, total: ordered.length, hasMore: start > 0, nextBefore } };
   }
   conversationPage(id, query = {}) {
     return publicMessagePage(this.selectMessagePage(id, query));
@@ -237,15 +250,16 @@ export class AttendanceService {
     if (typeof messageId !== 'string' || !messageId) invalidPage('Identificador de mensagem inválido.');
     const conversation = this.store.state.attendance.conversations.find(c => c.id === id);
     if (!conversation) throw Object.assign(new Error('Conversa não encontrada.'), { status: 404 });
-    const message = conversation.messages.find(item => item.id === messageId);
+    const owner = this.store.state.attendance.conversations.find(peer => sameConversationPeer(peer, conversation) && peer.messages.some(item => item.id === messageId));
+    const message = owner?.messages.find(item => item.id === messageId);
     if (!message) throw Object.assign(new Error('Arquivo indisponível.'), { status: 404 });
-    return structuredClone({ conversation: { id: conversation.id, instance: conversation.instance, phone: conversation.phone }, message });
+    return structuredClone({ conversation: { id: owner.id, instance: owner.instance, phone: owner.phone }, message });
   }
   markRead(id, messageQuery) {
     const page = messageQuery === undefined ? null : this.selectMessagePage(id, messageQuery);
     const c = page?.conversation || this.store.state.attendance.conversations.find(c => c.id === id);
     if (!c) fail('Conversa não encontrada.');
-    c.unread = 0;
+    for (const peer of this.store.state.attendance.conversations) if (sameConversationPeer(peer, c)) peer.unread = 0;
     this.store.save();
     return page ? publicMessagePage(page) : this.conversation(id);
   }
@@ -254,8 +268,9 @@ export class AttendanceService {
     const page = messageQuery === undefined ? null : this.selectMessagePage(id, messageQuery);
     const c = page?.conversation || this.store.state.attendance.conversations.find(c => c.id === id);
     if (!c) fail('Conversa não encontrada.');
-    if (c.assignment && Date.parse(c.assignment.expiresAt) > Date.now() && c.assignment.actorId !== actorId) throw Object.assign(new Error('Conversa já está sendo atendida por outra pessoa.'), { status: 409 });
-    c.assignment = { actorId, expiresAt: new Date(Date.now() + 5 * 60000).toISOString() };
+    const peers = this.store.state.attendance.conversations.filter(peer => sameConversationPeer(peer, c));
+    if (peers.some(peer => peer.assignment && Date.parse(peer.assignment.expiresAt) > Date.now() && peer.assignment.actorId !== actorId)) throw Object.assign(new Error('Conversa já está sendo atendida por outra pessoa.'), { status: 409 });
+    for (const peer of peers) peer.assignment = { actorId, expiresAt: new Date(Date.now() + 5 * 60000).toISOString() };
     this.store.save();
     return page ? publicMessagePage(page) : this.conversation(id);
   }
@@ -263,8 +278,9 @@ export class AttendanceService {
     const page = messageQuery === undefined ? null : this.selectMessagePage(id, messageQuery);
     const c = page?.conversation || this.store.state.attendance.conversations.find(c => c.id === id);
     if (!c) fail('Conversa não encontrada.');
-    if (c.assignment && c.assignment.actorId !== actorId && Date.parse(c.assignment.expiresAt) > Date.now()) throw Object.assign(new Error('Conversa atribuída a outro atendente.'), { status: 409 });
-    delete c.assignment;
+    const peers = this.store.state.attendance.conversations.filter(peer => sameConversationPeer(peer, c));
+    if (peers.some(peer => peer.assignment && peer.assignment.actorId !== actorId && Date.parse(peer.assignment.expiresAt) > Date.now())) throw Object.assign(new Error('Conversa atribuída a outro atendente.'), { status: 409 });
+    for (const peer of peers) delete peer.assignment;
     this.store.save();
     return page ? publicMessagePage(page) : this.conversation(id);
   }
@@ -340,12 +356,12 @@ export class AttendanceService {
   async send(id, input) {
     let c = this.store.state.attendance.conversations.find(c => c.id === id);
     if (!c) fail('Conversa não encontrada.');
-    if (c.assignment && Date.parse(c.assignment.expiresAt) > Date.now() && input.actorId !== c.assignment.actorId) throw Object.assign(new Error('Conversa atribuída a outro atendente.'), { status: 409 });
+    if (this.store.state.attendance.conversations.some(peer => sameConversationPeer(peer, c) && peer.assignment && Date.parse(peer.assignment.expiresAt) > Date.now() && input.actorId !== peer.assignment.actorId)) throw Object.assign(new Error('Conversa atribuída a outro atendente.'), { status: 409 });
     const requestId = String(input.requestId || '');
     if (!/^[\w:.-]{8,150}$/.test(requestId)) fail('Identificador de envio inválido.');
     const removed = new Set((this.store.state.messageTombstones || []).map(item => item.id));
     if (tombstoneKeys(c.instance, c.phone, { requestId }).some(key => removed.has(key))) throw Object.assign(new Error('Essa tentativa já foi removida do histórico e não será reenviada.'), { status: 410 });
-    const previous = c.messages.find(m => m.requestId === requestId);
+    const previous = peerMessages(this.store.state.attendance.conversations, c).find(m => m.requestId === requestId);
     if (previous) return structuredClone(previous);
     if (!this.attendanceEnabled) fail('Envios do atendimento estão desligados para validação.');
     const line = this.store.state.instances.find(line => line.name === c.instance);

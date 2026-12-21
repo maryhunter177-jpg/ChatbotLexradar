@@ -44,6 +44,48 @@ test('responses with and without the ninth digit are attributed once on the orig
   assert.equal(c.expansion.remittance('campaign').responded,0,'different line cannot claim a response');
 });
 
+test('a reply counted through a mobile alias is visible in either conversation and in paginated history',t=>{
+  const c=fixture(t);
+  const page=c.attendance.conversationPage('original',{limit:1});
+  assert.equal(page.responded,true);assert.equal(page.messagePagination.total,2);
+  assert.equal(page.messages[0].direction,'inbound');assert.equal(page.messages[0].text,'Resposta sintética');
+  assert.deepEqual(c.attendance.conversation('original').messages.map(m=>m.id),['out','in']);
+  assert.deepEqual(c.attendance.conversation('reply').messages.map(m=>m.id),['out','in']);
+  assert.equal(c.attendance.list().length,1,'one logical chat is listed for both mobile spellings');
+  const older=c.attendance.conversationPage('original',{limit:1,before:page.messages[0].id});assert.equal(older.messages[0].id,'out');
+  c.attendance.markRead('original');assert.equal(c.store.state.attendance.conversations[1].unread,0);
+  c.store.update(s=>s.attendance.conversations[1].instance='other');
+  assert.equal(c.attendance.conversationPage('original').messagePagination.total,1,'different WhatsApp lines remain separate');
+});
+
+test('alias history revisions invalidate cached messages and assignments cover the entire chat',async t=>{
+  const c=fixture(t);
+  c.store.update(s=>s.attendance.conversations[1].historyRevision=2);
+  assert.equal(c.attendance.conversationPage('original').historyRevision,2);
+  c.attendance.claim('original','operator-a');
+  assert.throws(()=>c.attendance.claim('reply','operator-b'),/outra pessoa/);
+  await assert.rejects(c.attendance.send('reply',{actorId:'operator-b',requestId:'synthetic:blocked',text:'Blocked'}),/outro atendente/);
+  c.attendance.release('reply','operator-a');
+  assert.ok(c.store.state.attendance.conversations.every(chat=>!chat.assignment));
+  assert.equal(c.calls.length,0);
+});
+
+test('dispatch synchronization does not create a second chat for the same mobile alias',t=>{
+  const c=fixture(t);c.store.update(s=>{s.attendance.conversations=s.attendance.conversations.slice(1);s.jobs=s.jobs.slice(0,1);});
+  c.attendance.syncDispatched();
+  assert.equal(c.store.state.attendance.conversations.length,1);assert.equal(c.attendance.conversation('reply').messages.length,2);
+});
+
+test('deleting a displayed alias history covers both physical records and blocks webhook replay with either spelling',async t=>{
+  const c=fixture(t),context={actorId:'root'};
+  const preview=c.retention.previewConversation('original',context);assert.equal(preview.counts.messages,2);
+  await c.retention.confirm({planId:preview.planId,scope:'panel_only',conversationId:'original',confirmation:preview.confirmationText},context);
+  assert.equal(c.attendance.conversation('original').messages.length,0);
+  const result=await c.attendance.receive({event:'messages.upsert',instance:'line',data:{key:{id:'reply-id',fromMe:false,remoteJid:'5531999990001@s.whatsapp.net'},message:{conversation:'Replay sintético'}}});
+  assert.equal(result.results[0].removed,true);assert.equal(c.attendance.conversation('original').messages.length,0);
+  assert.equal(c.expansion.remittance('campaign').responded,1,'deletion preserves the response receipt');
+});
+
 test('recipient filters cover all pages and leave the whole-remittance progress unchanged',t=>{
   const c=fixture(t),before=structuredClone(c.store.state);
   const first=c.expansion.remittance('campaign',{status:'failed',pageSize:5});
@@ -95,7 +137,8 @@ test('opening a manual conversation permits an enabled dispatch line and never s
 });
 
 test('deleting a single conversation keeps jobs, statistics, other conversations and response receipts',async t=>{
-  const c=fixture(t),beforeJobs=structuredClone(c.store.state.jobs),other=structuredClone(c.store.state.attendance.conversations[0]);
+  const c=fixture(t);c.store.update(s=>s.attendance.conversations[0].phone='5531999994444');
+  const beforeJobs=structuredClone(c.store.state.jobs),other=structuredClone(c.store.state.attendance.conversations[0]);
   const plan=c.retention.previewConversation('reply',{actorId:'admin'});
   assert.equal(plan.counts.messages,1);
   await assert.rejects(c.retention.confirm({planId:plan.planId,conversationId:'original',scope:'panel_only',confirmation:plan.confirmationText},{actorId:'admin'}),/corresponde/);
@@ -115,7 +158,7 @@ test('conversation deletion refuses uncertain sends and protects new messages ar
   c.store.update(s=>s.attendance.conversations[1].messages.push({id:'arrived-later',direction:'inbound',text:'Nova',at:'2026-12-20T12:00:00Z'}));
   await c.retention.confirm({planId:plan.planId,conversationId:'reply',scope:'panel_only',confirmation:plan.confirmationText},{actorId:'admin'});
   assert.equal(c.store.state.attendance.conversations[1].messages[0].id,'arrived-later');
-  assert.ok(c.attendance.list().some(row=>row.id==='reply'));
+  assert.ok(c.attendance.list().some(row=>row.lastMessage==='Nova'),'the new message remains visible in the unified chat');
 });
 
 test('audio integration supplies pure base64 and requests provider conversion instead of a rejected data URL',async()=>{

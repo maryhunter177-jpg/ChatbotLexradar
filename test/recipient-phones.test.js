@@ -150,3 +150,84 @@ test('loss of permission while a provider rejection is pending prevents an alter
   c.store.update(s=>s.leads[0].contactPermission='blocked');reject(rejection());await sending;
   assert.equal(c.store.state.jobs[0].status,'failed');assert.equal(c.store.state.jobs[0].phone,phones[0]);
 });
+
+test('all-three sends independently after the first success, stops at three, and keeps intervals and line rotation',async t=>{
+  const c=await fixture(t,{policy:'all_three'});
+  assert.equal(c.store.state.jobs.length,3);
+  assert.deepEqual(c.store.state.jobs.map(j=>j.phone),phones.slice(0,3));
+  assert.ok(c.store.state.jobs.every(j=>!j.recipientPhones&&j.recipientPhonePolicy==='all_three'));
+  for(let i=0;i<3;i++){
+    assert.equal(await c.service.tick(),true);
+    assert.equal(await c.service.tick(),false);
+    c.advance();
+  }
+  assert.deepEqual(c.calls.map(call=>call.phone),phones.slice(0,3));
+  assert.deepEqual(c.calls.map(call=>call.line),['line0','line1','line2']);
+  assert.ok(c.store.state.jobs.every(j=>j.status==='sent'));
+  assert.equal(await c.service.tick(),false);
+  const report=new ExpansionService({store:c.store,clock:c.clock}).remittance(c.campaign.id);
+  assert.equal(report.progress.sent,3);
+  assert.deepEqual(report.items.map(row=>row.recipientPhonePosition),[1,2,3]);
+  assert.ok(report.items.every(row=>row.recipientPhonePolicy==='all_three'));
+});
+
+test('all-three keeps each rejection and uncertainty separate and never retries an uncertain phone',async t=>{
+  const c=await fixture(t,{policy:'all_three'});c.responses.push(rejection(),new Error('timeout'));
+  for(let i=0;i<3;i++){await c.service.tick();c.advance(120000);}
+  assert.deepEqual(c.store.state.jobs.map(j=>j.status),['failed','unknown','sent']);
+  c.advance(120000);assert.equal(await c.service.tick(),false);assert.equal(c.calls.length,3);
+});
+
+test('all-three deduplicates shared phones and respects recipient suppression and revoked permission',async t=>{
+  const c=await fixture(t,{policy:'all_three',extraLead:true});
+  assert.equal(c.store.state.jobs.length,3,'the shared phone is queued only once');
+  c.store.update(s=>s.suppressedPhones.push(phones[1]));
+  for(let i=0;i<4;i++){await c.service.tick();c.advance(120000);}
+  assert.ok(!c.calls.some(call=>call.phone===phones[1]));
+  const revoked=await fixture(t,{policy:'all_three'});
+  await revoked.service.tick();revoked.store.update(s=>s.leads[0].contactPermission='blocked');revoked.advance(120000);
+  await revoked.service.tick();revoked.advance(120000);await revoked.service.tick();assert.equal(revoked.calls.length,1);
+});
+
+for(const Store of [JsonStore,SQLiteStore])test(Store.name+': all-three remaining phones survive restart without repeating the successful phone',async t=>{
+  const c=await fixture(t,{Store,policy:'all_three'});await c.service.tick();c.store.close?.();
+  const restored=new Store(c.directory);c.stores.push(restored);restored.load();
+  const service=new BotService({store:restored,evolution:c.evolution,dispatchEnabled:true,clock:c.clock});
+  for(let i=0;i<2;i++){c.advance();await service.tick();}
+  assert.deepEqual(c.calls.map(call=>call.phone),phones.slice(0,3));
+  assert.ok(restored.state.jobs.every(job=>job.status==='sent'));
+});
+
+test('all-three resend expands a signed preview, is idempotent, and leaves original jobs unchanged',async t=>{
+  const c=await fixture(t,{policy:'first'});c.responses.push(rejection());await c.service.tick();
+  const original=structuredClone(c.store.state.jobs[0]);
+  const input={...c.input,recipientPhonePolicy:'all_three',sourceJobIds:[original.id],expectedConfigurationVersion:1};
+  const plan=c.service.previewCampaignResend(c.campaign.id,input);assert.equal(plan.count,3);
+  assert.equal(new Set(plan.recipients.map(r=>r.phone)).size,3);
+  const confirmed={...input,confirmed:true,reviewToken:plan.reviewToken};
+  const result=c.service.createCampaignResend(c.campaign.id,confirmed);assert.equal(result.created,3);assert.equal(result.campaign.status,'paused');
+  assert.equal(c.service.createCampaignResend(c.campaign.id,confirmed).alreadyCreated,true);
+  assert.deepEqual(c.store.state.jobs[0],original);assert.equal(c.calls.length,1);
+  assert.throws(()=>c.service.previewCampaignResend(c.campaign.id,input),/pendente/);
+});
+
+test('all-three skips an already successful identical message and signs changes to alternate phones',async t=>{
+  const c=await fixture(t,{policy:'first'});await c.service.tick();
+  const input={...c.input,recipientPhonePolicy:'all_three',sourceJobIds:[c.store.state.jobs[0].id],expectedConfigurationVersion:1};
+  const plan=c.service.previewCampaignResend(c.campaign.id,input);assert.equal(plan.count,2);
+  c.store.update(s=>s.leads[0].phones[2]='5511999995555');
+  assert.throws(()=>c.service.createCampaignResend(c.campaign.id,{...input,confirmed:true,reviewToken:plan.reviewToken}),/mudaram/);
+  const next=c.service.previewCampaignResend(c.campaign.id,input);
+  const result=c.service.createCampaignResend(c.campaign.id,{...input,confirmed:true,reviewToken:next.reviewToken});
+  assert.equal(result.created,2);assert.ok(c.store.state.jobs.filter(j=>j.campaignId===result.campaign.id).every(j=>j.phone!==phones[0]));
+});
+
+test('pending review cannot silently change the number of independently queued recipients',async t=>{
+  const c=await fixture(t,{policy:'fallback_three'});c.service.pauseCampaign(c.campaign.id);
+  assert.throws(()=>c.service.previewPendingCampaign(c.campaign.id,{...c.input,recipientPhonePolicy:'all_three',expectedConfigurationVersion:1}),/novo reenvio/);
+  assert.equal(c.store.state.jobs.length,1);
+  const all=await fixture(t,{policy:'all_three'});all.service.pauseCampaign(all.campaign.id);
+  assert.throws(()=>all.service.previewPendingCampaign(all.campaign.id,{...all.input,recipientPhonePolicy:'first',expectedConfigurationVersion:1}),/novo reenvio/);
+  const preview=all.service.previewPendingCampaign(all.campaign.id,{...all.input,expectedConfigurationVersion:1});
+  assert.equal(preview.pendingCount,3);
+});

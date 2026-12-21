@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import { sameConversationPeer } from '../domain/conversation-peer.js';
+import { phonePeerKey } from '../domain/phone.js';
 
 export const RETENTION_CONFIRMATION = 'APAGAR HISTÓRICO DO PAINEL';
 const ZONE = 'America/Sao_Paulo';
@@ -41,7 +43,12 @@ export function tombstoneKeys(instance, phone, message = {}) {
   if (message.jobId) keys.push(digest(['job', String(message.jobId)]));
   if (message.requestId) keys.push(digest(['request', String(instance), String(phone), String(message.requestId)]));
   const externalId = message.externalId || message.providerMessageId;
-  if (externalId) keys.push(digest(['provider', String(instance), String(phone), String(externalId)]));
+  if (externalId) {
+    const canonical = phonePeerKey(phone);
+    const aliases = new Set([String(phone), canonical]);
+    if (/^55\d{2}[6-9]\d{7}$/.test(canonical)) aliases.add(canonical.slice(0, 4) + '9' + canonical.slice(4));
+    for (const alias of aliases) keys.push(digest(['provider', String(instance), alias, String(externalId)]));
+  }
   return [...new Set(keys)];
 }
 
@@ -68,8 +75,9 @@ export class RetentionService {
     const actorId = this.actor(context);
     const conversation = this.store.state.attendance?.conversations.find(item => item.id === conversationId);
     if (!conversation) fail('Conversa não encontrada.', 404);
-    if (conversation.assignment && Date.parse(conversation.assignment.expiresAt) > Number(this.clock()) && conversation.assignment.actorId !== actorId) fail('Libere o atendimento atribuído a outro usuário antes de apagar.', 409);
-    if (conversation.messages.some(message => pendingReason(message))) fail('Há envios em andamento ou sem confirmação nesta conversa. Confira-os antes de apagar.', 409);
+    const peers = this.store.state.attendance.conversations.filter(item => sameConversationPeer(item, conversation));
+    if (peers.some(item => item.assignment && Date.parse(item.assignment.expiresAt) > Number(this.clock()) && item.assignment.actorId !== actorId)) fail('Libere o atendimento atribuído a outro usuário antes de apagar.', 409);
+    if (peers.some(item => item.messages.some(message => pendingReason(message)))) fail('Há envios em andamento ou sem confirmação nesta conversa. Confira-os antes de apagar.', 409);
     return this.preview({ from: '1970-01-01', to: '2099-12-31', conversationId }, context);
   }
 
@@ -84,12 +92,13 @@ export class RetentionService {
     if (instance && !this.store.state.instances.some(line => line.name === instance)) fail('Linha não encontrada.', 404);
     const conversationId = String(input.conversationId || '');
     if (conversationId && !this.store.state.attendance?.conversations.some(c => c.id === conversationId)) fail('Conversa não encontrada.', 404);
+    const selectedConversation = this.store.state.attendance?.conversations.find(c => c.id === conversationId);
     const selections = [];
     const counts = { messages: 0, media: 0, conversations: 0 };
     let skippedWithoutStableId = 0;
     let skippedInFlight = 0; let skippedUnconfirmed = 0;
     for (const conversation of this.store.state.attendance?.conversations || []) {
-      if (conversationId && conversation.id !== conversationId) continue;
+      if (conversationId && !sameConversationPeer(conversation, selectedConversation)) continue;
       if (instance && conversation.instance !== instance) continue;
       const messageIds = [];
       for (const message of conversation.messages || []) {

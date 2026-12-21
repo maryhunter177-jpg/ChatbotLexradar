@@ -1,13 +1,21 @@
 import { uniquePhones, phonePeerKey } from './phone.js';
 
-export function recipientPhoneConfiguration(policy, firstPhone, phones = []) {
-  if (policy !== 'fallback_three') return {};
+export function recipientPhoneCandidates(phones = []) {
   const seen = new Set();
-  const recipientPhones = uniquePhones([firstPhone, ...phones]).filter(phone => {
+  return uniquePhones(phones).filter(phone => {
     const key = phonePeerKey(phone);
     if (seen.has(key)) return false;
     seen.add(key); return true;
   }).slice(0, 3);
+}
+
+export function recipientPhoneConfiguration(policy, firstPhone, phones = []) {
+  if (policy === 'all_three') {
+    const candidates = recipientPhoneCandidates(phones);
+    return { recipientPhonePolicy: policy, recipientPhonePosition: candidates.findIndex(phone => phonePeerKey(phone) === phonePeerKey(firstPhone)) + 1, recipientPhoneCount: candidates.length };
+  }
+  if (policy !== 'fallback_three') return {};
+  const recipientPhones = recipientPhoneCandidates([firstPhone, ...phones]);
   return { recipientPhones, recipientPhoneIndex: 0, recipientPhoneAttempts: [], phoneAttemptCount: 0 };
 }
 

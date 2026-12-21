@@ -6,7 +6,8 @@ import { isWithinDeliverySchedule, normalizeDeliverySchedule } from '../domain/s
 import { formatInfractionCode, expandInfractionDescription, infractionDescriptionReference, descriptionNeedsReview } from '../domain/infraction-description.js';
 import { deletedLeadSourceKey } from './lead-deletion-service.js';
 import { InstanceQrService } from './instance-qr-service.js';
-import { recipientPhoneConfiguration, nextRecipientPhone } from '../domain/recipient-phones.js';
+import { recipientPhoneConfiguration, recipientPhoneCandidates, nextRecipientPhone } from '../domain/recipient-phones.js';
+import {sourceTemperature} from '../domain/temperature.js';
 
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
@@ -51,8 +52,8 @@ function healthy(instance) {
 
 function snapshotLead(lead) {
   const snapshot = Object.fromEntries(['name', 'plate', 'type', 'sourceFile', 'sourceBatchId', 'processNumber'].map(field => [field, String(lead[field] || '')]));
-  const temperature = String(lead.temperature || '').trim().toLowerCase();
-  if (['hot', 'warm', 'cold', 'quente', 'morno', 'frio', 'unclassified'].includes(temperature)) snapshot.temperature = temperature;
+  snapshot.classification = String(lead.classification || '');
+  snapshot.temperature = sourceTemperature(lead) || 'unclassified';
   return snapshot;
 }
 
@@ -479,7 +480,7 @@ export class BotService {
     if (!['manual', 'automatic'].includes(failoverMode)) throw new Error('Modo de failover invalido.');
     const deliverySchedule = normalizeDeliverySchedule(input?.deliverySchedule || { enabled: false });
     const recipientPhonePolicy = input?.recipientPhonePolicy || 'first';
-    if (!['first', 'fallback_three'].includes(recipientPhonePolicy)) throw new Error('Escolha usar o primeiro telefone ou até três após rejeição do destinatário.');
+    if (!['first', 'fallback_three', 'all_three'].includes(recipientPhonePolicy)) throw new Error('Escolha usar o primeiro telefone ou até três após rejeição do destinatário.');
     return {
       name: clean(input.name, 120) || 'Campanha sem nome', template, minDelayMs, maxDelayMs,
       messageProfile, senderName, continuationTemplate,
@@ -536,6 +537,7 @@ export class BotService {
       throw Object.assign(new Error('A revisao permite somente mensagens pendentes que nunca tiveram uma tentativa de envio.'), { status: 409 });
     }
     const configuration = this.prepareCampaign(input);
+    if ((configuration.recipientPhonePolicy === 'all_three') !== (campaign.recipientPhonePolicy === 'all_three')) throw Object.assign(new Error('Para alterar a quantidade de telefones da fila, prepare um novo reenvio. A fila existente será preservada.'), { status: 409 });
     const suppressed = new Set(state.suppressedPhones);
     const leadsById = new Map(state.leads.map(lead => [lead.id, lead]));
     const queuedById = new Map(queued.map(job => [job.id, job]));
@@ -608,7 +610,7 @@ export class BotService {
       const jobsById = new Map(state.jobs.map(job => [job.id, job]));
       for (const update of plan.updates) {
         const job = jobsById.get(update.jobId);
-        for (const field of ['recipientPhones', 'recipientPhoneIndex', 'recipientPhoneAttempts', 'phoneAttemptCount']) delete job[field];
+        for (const field of ['recipientPhones', 'recipientPhoneIndex', 'recipientPhoneAttempts', 'phoneAttemptCount', 'recipientPhonePolicy', 'recipientPhonePosition', 'recipientPhoneCount']) delete job[field];
         Object.assign(job, update.recipientConfiguration);
         Object.assign(job, {
           message: update.message, messageProfile: plan.configuration.messageProfile, leadSnapshot: update.leadSnapshot,
@@ -665,21 +667,36 @@ export class BotService {
     const campaign = state.campaigns.find(item => item.id === campaignId);
     const selected = new Set(input.sourceJobIds), eligible = new Map(candidates.recipients.map(item => [item.jobId, item]));
     for (const jobId of selected) if (!eligible.get(jobId)?.eligible) throw Object.assign(new Error(eligible.get(jobId)?.reason || 'O destinatario nao pertence aos envios processados desta campanha.'), { status: 409 });
-    const phones = new Set();
-    const jobs = state.jobs.filter(job => selected.has(job.id)).map(job => {
+    const phones = new Set(), jobs = [];
+    const relatedCampaigns = new Set([campaignId]);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const item of state.campaigns) if (relatedCampaigns.has(item.sourceCampaignId) && !relatedCampaigns.has(item.id)) { relatedCampaigns.add(item.id); changed = true; }
+    }
+    for (const job of state.jobs.filter(job => selected.has(job.id))) {
       const lead = state.leads.find(item => item.id === job.leadId);
       if (lead.type !== configuration.modelType) throw new Error('O tipo do contato nao corresponde ao modelo selecionado.');
-      if (phones.has(job.phone)) throw new Error('Selecione apenas um envio original por telefone.');
-      phones.add(job.phone);
       const message = renderTemplate(configuration.template, lead, { senderName: configuration.senderName, companyName: configuration.companyName, strict: true });
-      if (job.status === 'sent' && message === job.message) throw Object.assign(new Error('A mensagem de um contato ja enviado continua igual. Escolha o modelo corrigido ou desmarque esse contato.'), { status: 409 });
-      if (state.jobs.some(other => other.sourceJobId === job.id && other.message === message && ['queued', 'sending', 'unknown', 'sent'].includes(other.status))) throw Object.assign(new Error('Esta mensagem corrigida ja foi preparada ou enviada para um dos contatos.'), { status: 409 });
-      return { sourceJobId: job.id, leadId: lead.id, leadSnapshot: snapshotLead(lead), phone: job.phone, message, sourceStatus: job.status, sourceMessageHash: hash(job.message), recipientConfiguration: recipientPhoneConfiguration(configuration.recipientPhonePolicy, job.phone, lead.phones) };
-    });
+      const all = configuration.recipientPhonePolicy === 'all_three';
+      if (!all && job.status === 'sent' && message === job.message) throw Object.assign(new Error('A mensagem de um contato ja enviado continua igual. Escolha o modelo corrigido ou desmarque esse contato.'), { status: 409 });
+      if (!all && state.jobs.some(other => other.sourceJobId === job.id && other.message === message && ['queued', 'sending', 'unknown', 'sent'].includes(other.status))) throw Object.assign(new Error('Esta mensagem corrigida ja foi preparada ou enviada para um dos contatos.'), { status: 409 });
+      for (const phone of all ? recipientPhoneCandidates(lead.phones) : [job.phone]) {
+        const peer = phonePeerKey(phone);
+        if ((state.suppressedPhones || []).some(value => phonePeerKey(value) === peer)) continue;
+        if (phones.has(peer)) { if (!all) throw new Error('Selecione apenas um envio original por telefone.'); continue; }
+        // A known success or an uncertain/in-flight send is never repeated by
+        // expanding the recipient list. Queued fallback candidates are reserved.
+        if (all && state.jobs.some(other => relatedCampaigns.has(other.campaignId) && other.message === message && ['queued', 'sending', 'unknown', 'sent', 'delivered', 'read'].includes(other.status) &&
+          (phonePeerKey(other.phone) === peer || (other.status === 'queued' && (other.recipientPhones || []).slice(Number(other.recipientPhoneIndex || 0)).some(value => phonePeerKey(value) === peer))))) continue;
+        phones.add(peer);
+        jobs.push({ sourceJobId: job.id, leadId: lead.id, leadSnapshot: snapshotLead(lead), phone, message, sourceStatus: job.status, sourceMessageHash: hash(job.message), recipientConfiguration: recipientPhoneConfiguration(configuration.recipientPhonePolicy, phone, lead.phones) });
+      }
+    }
+    if (!jobs.length) throw Object.assign(new Error('Nenhum telefone novo disponível: confira os envios já confirmados, pendentes ou sem confirmação.'), { status: 409 });
     const lines = state.instances.filter(line => configuration.instanceIds.includes(line.id)).map(line => Object.fromEntries(['id', 'name', 'role', 'enabled', 'operationalMode', 'deletedAt'].map(field => [field, line[field] ?? null])));
     if (lines.some(line => line.enabled === false || line.operationalMode === 'paused')) throw new Error('Escolha somente linhas habilitadas para o reenvio.');
     const fingerprint = hash({ purpose: 'campaign-resend', campaign, configuration, jobs, lines });
-    return { configuration, jobs, fingerprint, summary: { campaignId, count: jobs.length, pendingExcluded: candidates.pendingExcluded, next: configuration, recipients: jobs.map(job => ({ jobId: job.sourceJobId, name: job.leadSnapshot.name, phone: maskPhone(job.phone), recipientPhoneCount: job.recipientConfiguration.recipientPhones?.length || 1, status: job.sourceStatus, message: job.message })) } };
+    return { configuration, jobs, fingerprint, summary: { campaignId, count: jobs.length, pendingExcluded: candidates.pendingExcluded, next: configuration, recipients: jobs.map(job => ({ jobId: job.sourceJobId, name: job.leadSnapshot.name, phone: maskPhone(job.phone), recipientPhoneCount: job.recipientConfiguration.recipientPhoneCount || job.recipientConfiguration.recipientPhones?.length || 1, status: job.sourceStatus, message: job.message })) } };
   }
 
   previewCampaignResend(campaignId, input = {}) {
@@ -774,8 +791,8 @@ export class BotService {
     const knownLeads = new Set(state.leads.map(lead => lead.id));
     if (leadIds.some(leadId => !knownLeads.has(leadId))) throw new Error('Lead nao encontrado.');
     const existingKeys = new Set(state.jobs.map(job => job.idempotencyKey));
-    const existingPhones = new Set(state.jobs.filter(job => job.campaignId === campaign.id).map(job => job.phone));
-    const suppressed = new Set(state.suppressedPhones);
+    const existingPhones = new Set(state.jobs.filter(job => job.campaignId === campaign.id).map(job => phonePeerKey(job.phone)));
+    const suppressed = new Set(state.suppressedPhones.map(phonePeerKey));
     const jobs = [];
     const preparedAt = this.clock().toISOString();
     for (const lead of state.leads) {
@@ -784,16 +801,17 @@ export class BotService {
         try { assertInfractionLeadReady(lead); } catch { continue; }
       }
       if (campaign.messageProfile === 'model' && lead.type !== campaign.modelType) throw new Error('O tipo do contato nao corresponde ao modelo da campanha.');
-      const phone = lead.phones[0];
-      if (!phone || suppressed.has(phone)) continue;
-      const key = campaign.id + ':' + lead.id + ':' + phone;
-      if (existingKeys.has(key) || existingPhones.has(phone)) continue;
-      const message = renderTemplate(campaign.template, lead, { senderName: campaign.senderName, companyName: campaign.companyName, strict: campaign.messageProfile === 'model' });
-      const temperatureEvent = this.temperatureService?.evaluate(lead);
-      const leadSnapshot = snapshotLead(lead);
-      if (temperatureEvent) leadSnapshot.temperature = temperatureEvent.temperature;
-      jobs.push({ id: id(), idempotencyKey: key, campaignId: campaign.id, leadId: lead.id, leadSnapshot, ...(temperatureEvent ? { temperature: temperatureEvent.temperature, temperatureEvent } : {}), ...recipientPhoneConfiguration(campaign.recipientPhonePolicy, phone, lead.phones), phone, message, messageProfile: campaign.messageProfile, status: 'queued', attempts: 0, availableAt: preparedAt, createdAt: preparedAt });
-      existingKeys.add(key); existingPhones.add(phone);
+      for (const phone of campaign.recipientPhonePolicy === 'all_three' ? recipientPhoneCandidates(lead.phones) : lead.phones.slice(0, 1)) {
+        if (!phone || suppressed.has(phonePeerKey(phone))) continue;
+        const key = campaign.id + ':' + lead.id + ':' + phone;
+        if (existingKeys.has(key) || existingPhones.has(phonePeerKey(phone))) continue;
+        const message = renderTemplate(campaign.template, lead, { senderName: campaign.senderName, companyName: campaign.companyName, strict: campaign.messageProfile === 'model' });
+        const temperatureEvent = this.temperatureService?.evaluate(lead);
+        const leadSnapshot = snapshotLead(lead);
+        if (temperatureEvent) leadSnapshot.temperature = temperatureEvent.temperature;
+        jobs.push({ id: id(), idempotencyKey: key, campaignId: campaign.id, leadId: lead.id, leadSnapshot, ...(temperatureEvent ? { temperature: temperatureEvent.temperature, temperatureEvent } : {}), ...recipientPhoneConfiguration(campaign.recipientPhonePolicy, phone, lead.phones), phone, message, messageProfile: campaign.messageProfile, status: 'queued', attempts: 0, availableAt: preparedAt, createdAt: preparedAt });
+        existingKeys.add(key); existingPhones.add(phonePeerKey(phone));
+      }
     }
     if (!jobs.length) throw new Error('Nenhum lead aprovado e inedito foi selecionado.');
     this.store.update(current => {

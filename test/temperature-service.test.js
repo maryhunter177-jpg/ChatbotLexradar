@@ -91,3 +91,22 @@ test('formatted infraction codes use the same comparison as the codes shown in t
   assert.equal(c.temperatureService.evaluate({ infractionCode: '' }).temperature, 'unclassified');
   assert.throws(() => c.temperatureService.configure({ enabled: true, rules: [{ name: 'Inválida', temperature: 'hot', conditions: [{ field: 'infractionCode', operator: 'equals', value: 'abc' }] }] }));
 });
+
+test('explicit source Quente is frozen without requiring classification rules or guessing from a model',t=>{
+  const c=fixture(t);c.store.update(s=>s.leads[0].classification='Quente');
+  const campaign=c.campaign();c.bot.activateCampaign(campaign.id,c.store.state.leads.map(lead=>lead.id));
+  const job=c.store.state.jobs[0];assert.equal(job.leadSnapshot.temperature,'hot');assert.equal(job.leadSnapshot.classification,'Quente');
+  c.store.update(s=>{s.jobs[0].status='sent';s.jobs[0].sentAt='2026-11-04T12:00:00Z';s.leads[0].classification='Frio';});
+  const expansion=new ExpansionService({store:c.store,clock:()=>new Date('2026-11-04T13:00:00Z')});
+  assert.equal(expansion.dashboard().totals.hotLeads,1);assert.equal(expansion.remittance(campaign.id).items[0].temperature,'hot');
+  assert.equal(c.store.state.temperatureHistory,undefined,'reading source classification does not invent a rule history');
+});
+
+test('legacy snapshots can display an explicit source classification while explicit historical unclassified wins',t=>{
+  const c=fixture(t);c.bot.activateCampaign(c.campaign().id,c.store.state.leads.map(lead=>lead.id));
+  const expansion=new ExpansionService({store:c.store});
+  c.store.update(s=>{delete s.jobs[0].leadSnapshot.temperature;delete s.jobs[0].leadSnapshot.classification;s.leads[0].classification='Quente';});
+  assert.equal(expansion.leads({periodDays:'all'}).items[0].temperature,'hot');
+  c.store.update(s=>s.jobs[0].temperature='unclassified');
+  assert.equal(expansion.leads({periodDays:'all'}).items[0].temperature,'unclassified');
+});

@@ -1,4 +1,5 @@
 import { phonePeerKey } from '../domain/phone.js';
+import { sourceTemperature } from '../domain/temperature.js';
 const ZONE = 'America/Sao_Paulo';
 const DAY = 86400000;
 const temperatureAliases = { cold: 'cold', frio: 'cold', warm: 'warm', morno: 'warm', hot: 'hot', quente: 'hot', unclassified: 'unclassified' };
@@ -124,10 +125,11 @@ export class ExpansionService {
         source: lead.sourceFile || campaign.sourceFile || '', sourceFile: lead.sourceFile || campaign.sourceFile || '', sourceBatchId: lead.sourceBatchId || campaign.sourceBatchId || '',
         createdAt: job.createdAt || campaign.activatedAt || campaign.createdAt || '', sentAt,
         status: jobStatuses.has(job.status) ? job.status : 'unknown', deliveryStatus: job.deliveryStatus || '', error: job.error || '', providerMessageId: job.providerMessageId || '',
-        temperature: temperature(job.temperature ?? (job.leadSnapshot ? job.leadSnapshot.temperature : lead.temperature)), responded: false, lastReturn: 'Sem resposta', repliedAt: '',
+        temperature: temperature(job.temperature ?? job.leadSnapshot?.temperature ?? (job.leadSnapshot ? sourceTemperature({ classification: lead.classification }) : sourceTemperature(lead))), responded: false, lastReturn: 'Sem resposta', repliedAt: '',
         conversationId: conversation?.id || '', instanceId: job.instanceId || '', instanceName, instance: instanceName,
         senderPhone: job.senderPhone || job.senderPhoneNumber || '', message: job.message || '', isConfirmed,
-        recipientPhoneCount: job.recipientPhones?.length || 1, recipientPhonePosition: Number(job.recipientPhoneIndex || 0) + 1,
+        recipientPhonePolicy: job.recipientPhonePolicy || (job.recipientPhones ? 'fallback_three' : 'first'),
+        recipientPhoneCount: job.recipientPhoneCount || job.recipientPhones?.length || 1, recipientPhonePosition: job.recipientPhonePosition || Number(job.recipientPhoneIndex || 0) + 1,
         recipientPhoneAttempts: (job.recipientPhoneAttempts || []).map(attempt => ({ ...attempt }))
       };
     });

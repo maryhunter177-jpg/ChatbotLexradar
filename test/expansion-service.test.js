@@ -36,8 +36,8 @@ test('dashboard reconcilia contatos únicos, mensagens e temperaturas sem invent
   const { state, service } = fixture();
   const original = structuredClone(state);
   const result = service.dashboard({ period: 7 });
-  assert.deepEqual(result.totals, { contactsApproached: 2, responded: 1, withoutResponse: 1, responseRate: 50, hotLeads: 0, messagesSent: 3, unclassified: 1 });
-  assert.deepEqual(result.temperatures, { cold: 0, warm: 1, hot: 0, unclassified: 1 });
+  assert.deepEqual(result.totals, { contactsApproached: 2, responded: 1, withoutResponse: 1, responseRate: 50, hotLeads: 1, messagesSent: 3, unclassified: 0 });
+  assert.deepEqual(result.temperatures, { cold: 0, warm: 1, hot: 1, unclassified: 0 });
   assert.equal(result.series.reduce((sum, row) => sum + row.contactsApproached, 0), result.totals.contactsApproached);
   assert.equal(result.series.reduce((sum, row) => sum + row.responded, 0), result.totals.responded);
   assert.equal(result.seriesBasis, 'first_send_per_contact');
