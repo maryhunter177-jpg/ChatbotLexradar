@@ -6,6 +6,7 @@ import { isWithinDeliverySchedule, normalizeDeliverySchedule } from '../domain/s
 import { formatInfractionCode, expandInfractionDescription, infractionDescriptionReference, descriptionNeedsReview } from '../domain/infraction-description.js';
 import { deletedLeadSourceKey } from './lead-deletion-service.js';
 import { InstanceQrService } from './instance-qr-service.js';
+import { recipientPhoneConfiguration, nextRecipientPhone } from '../domain/recipient-phones.js';
 
 const nowIso = () => new Date().toISOString();
 const id = () => crypto.randomUUID();
@@ -477,13 +478,15 @@ export class BotService {
     const failoverMode = input?.failoverMode || 'manual';
     if (!['manual', 'automatic'].includes(failoverMode)) throw new Error('Modo de failover invalido.');
     const deliverySchedule = normalizeDeliverySchedule(input?.deliverySchedule || { enabled: false });
+    const recipientPhonePolicy = input?.recipientPhonePolicy || 'first';
+    if (!['first', 'fallback_three'].includes(recipientPhonePolicy)) throw new Error('Escolha usar o primeiro telefone ou até três após rejeição do destinatário.');
     return {
       name: clean(input.name, 120) || 'Campanha sem nome', template, minDelayMs, maxDelayMs,
       messageProfile, senderName, continuationTemplate,
       companyName: this.settings().companyName, routingMode,
       ...(model ? { modelId: model.id, modelName: model.name, modelVersion: model.version, modelType: model.type } : {}),
       instanceIds, primaryInstanceId, fallbackInstanceIds, failoverMode,
-      deliverySchedule
+      deliverySchedule, recipientPhonePolicy
     };
   }
 
@@ -546,7 +549,7 @@ export class BotService {
       const message = renderTemplate(configuration.template, lead, {
         senderName: configuration.senderName, companyName: configuration.companyName, strict: configuration.messageProfile === 'model'
       });
-      return { jobId: job.id, leadId: lead.id, message, leadSnapshot: snapshotLead(lead) };
+      return { jobId: job.id, leadId: lead.id, message, leadSnapshot: snapshotLead(lead), recipientConfiguration: recipientPhoneConfiguration(configuration.recipientPhonePolicy, job.phone, lead.phones) };
     });
     const hash = value => crypto.createHash('sha256').update(String(value)).digest('hex');
     const oldTemplateHash = hash(campaign.template || '');
@@ -561,7 +564,7 @@ export class BotService {
       campaignId, version, campaign,
       configuration,
       jobs: campaignJobs.map(job => ({ id: job.id, status: job.status, attempts: job.attempts || 0, messageHash: hash(job.message || ''), phoneHash: hash(job.phone || '') })),
-      updates: updates.map(update => ({ jobId: update.jobId, leadId: update.leadId, messageHash: hash(update.message), leadSnapshot: update.leadSnapshot }))
+      updates: updates.map(update => ({ jobId: update.jobId, leadId: update.leadId, messageHash: hash(update.message), leadSnapshot: update.leadSnapshot, recipientConfiguration: update.recipientConfiguration }))
     }));
     return {
       campaign, configuration, updates, fingerprint, oldTemplateHash, newTemplateHash,
@@ -605,6 +608,8 @@ export class BotService {
       const jobsById = new Map(state.jobs.map(job => [job.id, job]));
       for (const update of plan.updates) {
         const job = jobsById.get(update.jobId);
+        for (const field of ['recipientPhones', 'recipientPhoneIndex', 'recipientPhoneAttempts', 'phoneAttemptCount']) delete job[field];
+        Object.assign(job, update.recipientConfiguration);
         Object.assign(job, {
           message: update.message, messageProfile: plan.configuration.messageProfile, leadSnapshot: update.leadSnapshot,
           configurationVersion: version, templateHash: plan.newTemplateHash, messageRevisedAt: at
@@ -669,12 +674,12 @@ export class BotService {
       const message = renderTemplate(configuration.template, lead, { senderName: configuration.senderName, companyName: configuration.companyName, strict: true });
       if (job.status === 'sent' && message === job.message) throw Object.assign(new Error('A mensagem de um contato ja enviado continua igual. Escolha o modelo corrigido ou desmarque esse contato.'), { status: 409 });
       if (state.jobs.some(other => other.sourceJobId === job.id && other.message === message && ['queued', 'sending', 'unknown', 'sent'].includes(other.status))) throw Object.assign(new Error('Esta mensagem corrigida ja foi preparada ou enviada para um dos contatos.'), { status: 409 });
-      return { sourceJobId: job.id, leadId: lead.id, leadSnapshot: snapshotLead(lead), phone: job.phone, message, sourceStatus: job.status, sourceMessageHash: hash(job.message) };
+      return { sourceJobId: job.id, leadId: lead.id, leadSnapshot: snapshotLead(lead), phone: job.phone, message, sourceStatus: job.status, sourceMessageHash: hash(job.message), recipientConfiguration: recipientPhoneConfiguration(configuration.recipientPhonePolicy, job.phone, lead.phones) };
     });
     const lines = state.instances.filter(line => configuration.instanceIds.includes(line.id)).map(line => Object.fromEntries(['id', 'name', 'role', 'enabled', 'operationalMode', 'deletedAt'].map(field => [field, line[field] ?? null])));
     if (lines.some(line => line.enabled === false || line.operationalMode === 'paused')) throw new Error('Escolha somente linhas habilitadas para o reenvio.');
     const fingerprint = hash({ purpose: 'campaign-resend', campaign, configuration, jobs, lines });
-    return { configuration, jobs, fingerprint, summary: { campaignId, count: jobs.length, pendingExcluded: candidates.pendingExcluded, next: configuration, recipients: jobs.map(job => ({ jobId: job.sourceJobId, name: job.leadSnapshot.name, phone: maskPhone(job.phone), status: job.sourceStatus, message: job.message })) } };
+    return { configuration, jobs, fingerprint, summary: { campaignId, count: jobs.length, pendingExcluded: candidates.pendingExcluded, next: configuration, recipients: jobs.map(job => ({ jobId: job.sourceJobId, name: job.leadSnapshot.name, phone: maskPhone(job.phone), recipientPhoneCount: job.recipientConfiguration.recipientPhones?.length || 1, status: job.sourceStatus, message: job.message })) } };
   }
 
   previewCampaignResend(campaignId, input = {}) {
@@ -702,7 +707,7 @@ export class BotService {
     if (token.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expected))) throw conflict('Os contatos, o modelo ou a configuracao mudaram. Confira o reenvio novamente.');
     const at = this.clock().toISOString();
     const campaign = { id: id(), ...plan.configuration, sourceCampaignId: campaignId, resendReviewHash: tokenHash, resendRequestHash: requestHash, configurationVersion: 1, routingCursor: 0, status: 'paused', runtimeStatus: 'ready', createdAt: at, nextDispatchAt: '' };
-    const jobs = plan.jobs.map(job => ({ id: id(), idempotencyKey: `${campaign.id}:${job.leadId}:${job.phone}`, campaignId: campaign.id, sourceJobId: job.sourceJobId, leadId: job.leadId, leadSnapshot: job.leadSnapshot, phone: job.phone, message: job.message, messageProfile: 'model', modelId: campaign.modelId, modelVersion: campaign.modelVersion, configurationVersion: 1, status: 'queued', attempts: 0, createdAt: at, availableAt: at }));
+    const jobs = plan.jobs.map(job => ({ id: id(), idempotencyKey: `${campaign.id}:${job.leadId}:${job.phone}`, campaignId: campaign.id, sourceJobId: job.sourceJobId, leadId: job.leadId, leadSnapshot: job.leadSnapshot, ...job.recipientConfiguration, phone: job.phone, message: job.message, messageProfile: 'model', modelId: campaign.modelId, modelVersion: campaign.modelVersion, configurationVersion: 1, status: 'queued', attempts: 0, createdAt: at, availableAt: at }));
     this.store.update(state => {
       state.campaigns.push(campaign); state.jobs.push(...jobs);
       audit(state, 'campaign.resend-prepared', { campaignId: campaign.id, sourceCampaignId: campaignId, jobs: jobs.length, modelId: campaign.modelId, modelVersion: campaign.modelVersion });
@@ -787,7 +792,7 @@ export class BotService {
       const temperatureEvent = this.temperatureService?.evaluate(lead);
       const leadSnapshot = snapshotLead(lead);
       if (temperatureEvent) leadSnapshot.temperature = temperatureEvent.temperature;
-      jobs.push({ id: id(), idempotencyKey: key, campaignId: campaign.id, leadId: lead.id, leadSnapshot, ...(temperatureEvent ? { temperature: temperatureEvent.temperature, temperatureEvent } : {}), phone, message, messageProfile: campaign.messageProfile, status: 'queued', attempts: 0, availableAt: preparedAt, createdAt: preparedAt });
+      jobs.push({ id: id(), idempotencyKey: key, campaignId: campaign.id, leadId: lead.id, leadSnapshot, ...(temperatureEvent ? { temperature: temperatureEvent.temperature, temperatureEvent } : {}), ...recipientPhoneConfiguration(campaign.recipientPhonePolicy, phone, lead.phones), phone, message, messageProfile: campaign.messageProfile, status: 'queued', attempts: 0, availableAt: preparedAt, createdAt: preparedAt });
       existingKeys.add(key); existingPhones.add(phone);
     }
     if (!jobs.length) throw new Error('Nenhum lead aprovado e inedito foi selecionado.');
@@ -959,6 +964,7 @@ export class BotService {
         due.status = 'sending'; due.instanceId = instance.id; due.instanceName = instance.name;
         due.senderPhone = clean(instance.phoneNumber, 30); due.leadSnapshot ||= snapshotLead(lead);
         due.attempts += 1; due.startedAt = current.toISOString();
+        if (due.recipientPhones) due.phoneAttemptCount = Number(due.phoneAttemptCount || 0) + 1;
         instance.sentToday += 1;
         // An uncertain result can already have reached WhatsApp. Reserve the
         // next turn durably as well, so a timeout or restart cannot pin the
@@ -978,7 +984,12 @@ export class BotService {
         if (!job || !activeCampaign || !activeLine) throw new Error('Estado do envio nao encontrado para confirmacao.');
         const completedAt = this.clock();
         activeLine.nextDispatchAt = activeCampaign.nextDispatchAt = new Date(completedAt.getTime() + delay).toISOString();
+        if (job.recipientPhones) {
+          job.recipientPhoneAttempts ||= [];
+          job.recipientPhoneAttempts.push({ phone: job.phone, instanceName: activeLine.name, senderPhone: job.senderPhone || '', startedAt: job.startedAt, completedAt: completedAt.toISOString(), status: !failure ? 'sent' : failure.recipientRejected === true ? 'recipient_rejected' : failure.permanent ? 'failed' : failure.status === 429 ? 'rate_limited' : 'unknown' });
+        }
         if (!failure) {
+          delete job.error;delete job.failureCode;
           job.status = 'sent'; job.sentAt = completedAt.toISOString(); job.providerMessageId = clean(response?.key?.id || response?.messageId, 200);
           activeLine.lastUsedAt = completedAt.toISOString();
           audit(state, 'message.sent', { jobId: job.id, campaignId: activeCampaign.id, instance: activeLine.name });
@@ -987,8 +998,20 @@ export class BotService {
           job.error = clean(failure.message, 500);
           const rejected = failure.permanent || failure.status === 429;
           if (rejected && activeLine.sentDay === reservedDay) activeLine.sentToday = Math.max(0, activeLine.sentToday - 1);
-          if (failure.permanent) job.status = 'failed';
-          else if (failure.status === 429 && job.attempts < 3) { job.status = 'queued'; job.availableAt = new Date(completedAt.getTime() + (30000 * (2 ** (job.attempts - 1)))).toISOString(); }
+          if (failure.permanent) {
+            job.status = 'failed';
+            if (failure.recipientRejected === true) {
+              job.failureCode = 'recipient_not_on_whatsapp';job.error = 'O WhatsApp não reconheceu este telefone do destinatário.';
+              const nextPhone = nextRecipientPhone(job, state);
+              if (nextPhone) {
+                job.phone = nextPhone;job.recipientPhoneIndex = job.recipientPhones.indexOf(nextPhone);job.phoneAttemptCount = 0;
+                job.status = 'queued';job.availableAt = activeCampaign.nextDispatchAt;
+                for (const field of ['instanceId','instanceName','senderPhone','startedAt','deliveryStatus','deliveryUpdatedAt','providerMessageId','sentAt','failureCode','error']) delete job[field];
+                audit(state, 'message.recipient-next-phone', { jobId: job.id, campaignId: activeCampaign.id, phonePosition: job.recipientPhoneIndex + 1 });
+              }
+            }
+          }
+          else if (failure.status === 429 && (job.recipientPhones ? job.phoneAttemptCount : job.attempts) < 3) { job.status = 'queued'; job.availableAt = new Date(completedAt.getTime() + (30000 * (2 ** ((job.recipientPhones ? job.phoneAttemptCount : job.attempts) - 1)))).toISOString(); }
           else { job.status = rejected ? 'failed' : 'unknown'; job.error = rejected ? job.error : 'Nao foi possivel confirmar o envio. Confira no WhatsApp antes de repetir.'; }
           audit(state, 'message.failed', { jobId: job.id, permanent: Boolean(failure.permanent), status: job.status });
         }

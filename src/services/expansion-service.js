@@ -126,7 +126,9 @@ export class ExpansionService {
         status: jobStatuses.has(job.status) ? job.status : 'unknown', deliveryStatus: job.deliveryStatus || '', error: job.error || '', providerMessageId: job.providerMessageId || '',
         temperature: temperature(job.temperature ?? (job.leadSnapshot ? job.leadSnapshot.temperature : lead.temperature)), responded: false, lastReturn: 'Sem resposta', repliedAt: '',
         conversationId: conversation?.id || '', instanceId: job.instanceId || '', instanceName, instance: instanceName,
-        senderPhone: job.senderPhone || job.senderPhoneNumber || '', message: job.message || '', isConfirmed
+        senderPhone: job.senderPhone || job.senderPhoneNumber || '', message: job.message || '', isConfirmed,
+        recipientPhoneCount: job.recipientPhones?.length || 1, recipientPhonePosition: Number(job.recipientPhoneIndex || 0) + 1,
+        recipientPhoneAttempts: (job.recipientPhoneAttempts || []).map(attempt => ({ ...attempt }))
       };
     });
     const byPeer = new Map();
@@ -237,7 +239,7 @@ export class ExpansionService {
     }).map(campaign => ({ ...this.remittanceRow(campaign, byCampaign.get(campaign.id) || []), matchingRecipients: matching.get(campaign.id) || 0 })).filter(item => {
       return !filter.status || item.status === filter.status || (filter.status === 'active' && item.campaignStatus === 'active');
     }).sort((a, b) => (b.firstSentAt || b.createdAt).localeCompare(a.firstSentAt || a.createdAt) || String(a.id).localeCompare(String(b.id)));
-    return { filters: publicFilters(filter), filterBasis: 'remittances_with_activity_in_period', progressBasis: 'all_recipients_of_selected_remittances', totals: { remittances: items.length, contacts: items.reduce((sum, item) => sum + item.recipients, 0), responded: items.reduce((sum, item) => sum + item.responded, 0), withoutResponse: items.reduce((sum, item) => sum + item.withoutResponse, 0) }, ...paginate(items, filter) };
+    return { filters: publicFilters(filter), filterBasis: 'remittances_with_activity_in_period', progressBasis: 'all_recipients_of_selected_remittances', totals: { remittances: items.length, contacts: items.reduce((sum, item) => sum + item.recipients, 0), responded: items.reduce((sum, item) => sum + item.responded, 0), withoutResponse: items.reduce((sum, item) => sum + item.withoutResponse, 0), failed: items.reduce((sum, item) => sum + item.progress.failed, 0), pending: items.reduce((sum, item) => sum + item.progress.pending, 0) }, ...paginate(items, filter) };
   }
 
   remittance(id, query = {}) {

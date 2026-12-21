@@ -1,3 +1,5 @@
+import { phonePeerKey } from '../domain/phone.js';
+
 export class EvolutionClient {
   constructor({ baseUrl, apiKey, webhookUrl = '', webhookSecret = '', timeoutMs = 15000, fetchImpl = fetch }) {
     this.baseUrl = baseUrl;
@@ -37,6 +39,11 @@ export class EvolutionClient {
         error.status = response.status;
         error.permanent = response.status >= 400 && response.status < 500 && response.status !== 429;
         error.details = data;
+        const rejections = data?.response?.message;
+        if (response.status === 400 && route.startsWith('/message/sendText/') && body?.number && Array.isArray(rejections)) {
+          error.recipientRejected = rejections.some(item => item?.exists === false &&
+            [item.number, item.jid].some(value => /^55\d{10,11}(?:@s\.whatsapp\.net)?$/.test(String(value || '')) && phonePeerKey(String(value).split('@')[0]) === phonePeerKey(body.number)));
+        }
         throw error;
       }
       return data;

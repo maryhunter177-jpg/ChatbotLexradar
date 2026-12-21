@@ -73,7 +73,7 @@ test('remessas agregam antes da paginação e preservam texto, modelo, progresso
   const { state, service } = fixture();
   const first = service.remittances({ limit: 1 });
   assert.equal(first.items.length, 1);
-  assert.deepEqual(first.totals, { remittances: 3, contacts: 5, responded: 1, withoutResponse: 2 });
+  assert.deepEqual(first.totals, { remittances: 3, contacts: 5, responded: 1, withoutResponse: 2, failed: 1, pending: 1 });
   assert.equal(first.pagination.total, 3);
   const r1 = service.remittance('r1');
   assert.equal(r1.status, 'completed', 'fila esgotada conclui visualização mesmo se campaign.status ainda active');
@@ -89,6 +89,23 @@ test('remessas agregam antes da paginação e preservam texto, modelo, progresso
   assert.equal(service.remittance('r3').progress.unknown, 1);
   assert.equal(service.context('c1').remittanceId, 'r2');
   assert.equal(service.context('c1').responded, true);
+});
+
+test('failure and pending summary totals cover all filtered remittances before pagination', () => {
+  const { state, service } = fixture();
+  const first = service.remittances({ pageSize: 1 });
+  const second = service.remittances({ pageSize: 1, page: 2 });
+  assert.equal(first.totals.failed, 1);
+  assert.equal(first.totals.pending, 1);
+  assert.deepEqual(first.totals, second.totals);
+  const completed = service.remittances({ status: 'completed' });
+  assert.equal(completed.totals.failed, 0);
+  assert.equal(completed.totals.pending, 0);
+  state.jobs.find(job => job.id === 'j4').status = 'sending';
+  assert.equal(service.remittances().totals.pending, 1, 'in-flight messages remain pending until confirmed');
+  state.jobs.find(job => job.id === 'j4').status = 'failed';
+  assert.equal(service.remittances().totals.failed, 2);
+  assert.equal(service.remittances().totals.pending, 0);
 });
 
 test('leads usam identidade por ocorrência, placa/nome e filtros coerentes com totais', () => {
